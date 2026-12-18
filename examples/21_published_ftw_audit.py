@@ -1,16 +1,26 @@
 """
 21 — Compare and audit two editions of published FTW polygons
 
-Compare the same year and study area in both Fields of The World (FTW)
-editions. Choose 2024 or 2025, the two years they share. The default box
-covers part of the Rio Grande valley near Belen, New Mexico. Both queries
+Compare both Fields of The World (FTW) editions for 2024 and 2025.
+Set YEAR or pass --year to run one year. The default box covers part of
+the Rio Grande valley near Belen, New Mexico. Both queries
 keep all predictions. First-edition confidence measures reliability in
 a 500 m cell. Second-edition score measures mean field probability inside
 a polygon. A threshold on one cannot be transferred to the other.
 
-The maps and area summary use the part of each field inside the box.
-Footprint overlap measures agreement in mapped area. It cannot tell you
-whether one edition drew better boundaries or split fields correctly.
+The disagreement map separates shared land from land mapped by just one
+edition. The counts compare individual fields inside the box. A shared
+edge has zero area and does not count as overlap. A polygon can overlap
+several others, even if their boundaries differ only slightly.
+
+For first-edition fields with no overlap, sample the second edition's
+field-interior probabilities over the whole original field. FTW applies
+a 10% mean probability threshold to its own candidate polygons, along
+with size and cropland filters. Low means on the old outlines help explain
+disagreement. They cannot tell us exactly which candidates were rejected
+or which edition is more accurate. Set CHECK_PROBABILITIES = False or pass
+--no-probabilities to skip the extra raster reads.
+
 For a second-edition time series set SHOW_HISTORY = True or use --history.
 Each year's IDs are independent. Imagery gaps, particularly in the early
 years, and changes in processing can affect the comparison.
@@ -29,6 +39,8 @@ and --reference PATH for another region. Network access to Source Cooperative
 is required. No model weights or Earth Engine credentials are needed.
 Fields of The World and Taylor Geospatial (CC BY 4.0)
 https://source.coop/ftw/global-data and https://source.coop/ftw/global-data-2e
+https://source.coop/ftw/global-data-2e/vector
+https://source.coop/ftw/global-data-2e/raster
 """
 
 import argparse
@@ -39,7 +51,8 @@ import sys
 from pathlib import Path
 
 import geopandas as gpd
-import matplotlib.pyplot as plt
+import numpy as np
+import shapely
 from shapely.geometry import box
 
 import agribound
@@ -64,7 +77,10 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 NMOSE_SHAPEFILE = "examples/NMOSE Field Boundaries/WUCB ag polys.shp"
 OUTPUT_DIR = Path("outputs/published_ftw_audit")
 DEFAULT_BBOX = "-106.80,34.60,-106.75,34.65"  # near Belen, NM
-YEAR = 2024
+YEAR = None  # None for both years, or 2024 or 2025
+CHECK_PROBABILITIES = True
+MIN_FIELD_PROBABILITY = 0.10
+FTW_ROOT = "us-west-2.opendata.source.coop/ftw/global-data-2e"
 SHOW_HISTORY = False
 HISTORY_YEARS = (2018, 2020, 2025)
 BOUNDARY_TOLERANCE_M = 10.0
@@ -89,6 +105,13 @@ def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="Audit published FTW polygons.")
     parser.add_argument("--bbox", default=DEFAULT_BBOX, help="minx,miny,maxx,maxy (EPSG:4326).")
     parser.add_argument("--year", type=int, default=YEAR, choices=[2024, 2025])
+    parser.add_argument(
+        "--no-probabilities",
+        dest="probabilities",
+        action="store_false",
+        default=CHECK_PROBABILITIES,
+        help="Skip sampling the second-edition probability rasters.",
+    )
     parser.add_argument(
         "--history",
         action="store_true",
@@ -122,47 +145,154 @@ def query_layer(edition, year, bbox, tag):
 
 
 def compare_footprints(first, second, bbox):
-    """Measure mapped area inside the box, counting overlapping polygons only once."""
-    footprints = []
-    for fields in (first, second):
-        clipped = fields.geometry.make_valid().intersection(box(*bbox))
-        footprints.append(clipped.to_crs(6933).union_all())
-    a, b = footprints
-    common = a.intersection(b).area
-    total = a.union(b).area
-    return {
-        "first_polygons": len(first),
-        "second_polygons": len(second),
+    """Count positive-area overlaps per field and map the shared and exclusive hectares."""
+    clipped = [
+        fields.geometry.to_crs(4326).make_valid().intersection(box(*bbox)).to_crs(6933)
+        for fields in (first, second)
+    ]
+    left, right = (fields.to_numpy() for fields in clipped)
+    i, j = shapely.STRtree(right).query(left, predicate="intersects")
+    shared = shapely.area(shapely.intersection(left[i], right[j])) > 0
+    a, b = (fields.union_all() for fields in clipped)
+    common = a.intersection(b)
+    total = a.area + b.area - common.area
+    summary = {
         "first_ha": a.area / 10_000,
         "second_ha": b.area / 10_000,
-        "both_ha": common / 10_000,
-        "footprint_iou": common / total if total else None,
+        "both_ha": common.area / 10_000,
+        "first_only_ha": (a.area - common.area) / 10_000,
+        "second_only_ha": (b.area - common.area) / 10_000,
+        "footprint_iou": common.area / total if total else None,
+    }
+    for label, fields, indices in (("first", left, i), ("second", right, j)):
+        counts = np.bincount(indices[shared], minlength=len(fields))
+        inside = shapely.area(fields) > 0
+        summary[f"{label}_polygons"] = len(fields)
+        summary[f"{label}_in_box"] = int(inside.sum())
+        summary[f"{label}_no_overlap"] = int((inside & (counts == 0)).sum())
+        summary[f"{label}_one_overlap"] = int((counts == 1).sum())
+        summary[f"{label}_multiple_overlaps"] = int((counts > 1).sum())
+        if label == "first":
+            unmatched = first.loc[inside & (counts == 0)]
+    parts = gpd.GeoSeries([a.difference(b), common, b.difference(a)], crs=6933)
+    return summary, parts, unmatched
+
+
+def probability_tiles(fields, year):
+    """Find second-edition tiles intersecting the whole fields using the compact index."""
+    import pyarrow.fs as fs
+    import pyarrow.parquet as pq
+
+    xmin, ymin, xmax, ymax = fields.to_crs(4326).total_bounds
+    index = pq.read_table(
+        f"{FTW_ROOT}/index/raster-lite.parquet",
+        filesystem=fs.S3FileSystem(anonymous=True, region="us-west-2"),
+        columns=["tile_key"],
+        filters=[
+            ("year", "=", year),
+            ("xmax", ">=", xmin),
+            ("ymax", ">=", ymin),
+            ("xmin", "<=", xmax),
+            ("ymin", "<=", ymax),
+        ],
+    )
+    for key in sorted(index["tile_key"].to_pylist()):
+        folder = f"zone={key[:2]}/gzd={key[:3]}/{key}"
+        yield f"s3://{FTW_ROOT}/raster/{year}/{folder}/{key}.tif"
+
+
+def field_probabilities(fields, tiles):
+    """Sample band 1 at pixel centres, skipping fields without complete single-tile coverage."""
+    import rasterio
+    from rasterio.mask import mask
+
+    means = np.full(len(fields), np.nan)
+    with rasterio.Env(
+        AWS_NO_SIGN_REQUEST="YES", AWS_REGION="us-west-2", GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR"
+    ):
+        for path in tiles:
+            with rasterio.open(path) as src:
+                shapes = fields.geometry.to_crs(src.crs).make_valid()
+                # Tiles overlap at their edges. Sample each whole field just once.
+                covered = shapes.covered_by(box(*src.bounds)) & np.isnan(means)
+                for i in np.flatnonzero(covered):
+                    pixels, _ = mask(src, [shapes.iloc[i]], indexes=1, crop=True, filled=False)
+                    if pixels.count():
+                        means[i] = pixels.mean() / 255
+            if np.isfinite(means).all():
+                break
+    return means
+
+
+def explain_disagreement(unmatched, year):
+    """Compare old field outlines with the probability threshold used for new candidates."""
+    tiles = probability_tiles(unmatched, year) if len(unmatched) else []
+    means = field_probabilities(unmatched, tiles)
+    measured = int(np.isfinite(means).sum())
+    below = int((means < MIN_FIELD_PROBABILITY).sum())
+    skipped = len(unmatched) - measured
+    print(f"First-edition fields with no overlap in {year} and a complete sample: {measured}.")
+    if measured:
+        print(
+            f"{below} of {measured} ({below / measured:.1%}) averaged below "
+            f"{MIN_FIELD_PROBABILITY:.0%} field probability in the second edition."
+        )
+        print("FTW applies this threshold to new candidates. These samples use old boundaries.")
+    if skipped:
+        print(f"Skipped {skipped} fields without a complete tile or a pixel centre inside.")
+    return {
+        "threshold": MIN_FIELD_PROBABILITY,
+        "sampled": measured,
+        "below_threshold": below,
+        "unsampled": skipped,
     }
 
 
-def plot_fields(layers, bbox, title, path, *, by_score=False):
+def plot_fields(layers, bbox, title, path, *, disagreement=None, by_score=False):
     """Draw the same extent in every panel, with one colour scale for the time series."""
+    import matplotlib.pyplot as plt
     from matplotlib.cm import ScalarMappable
     from matplotlib.colors import Normalize
+    from matplotlib.patches import Patch
 
     aoi = gpd.GeoSeries([box(*bbox)], crs=4326)
     crs = aoi.estimate_utm_crs()
     xmin, ymin, xmax, ymax = aoi.to_crs(crs).total_bounds
+    panels = len(layers) + int(disagreement is not None)
     fig, axes = plt.subplots(
-        1, len(layers), figsize=(4.6 * len(layers), 6), layout="constrained", squeeze=False
+        1, panels, figsize=(4.6 * panels, 6.7), layout="constrained", squeeze=False
     )
+    axes = axes[0]
     scale = ScalarMappable(norm=Normalize(0, 100), cmap="viridis")
     for i, (label, fields) in enumerate(layers.items()):
-        ax = axes[0, i]
+        ax = axes[i]
         if not fields.empty:
             style = (
                 {"column": "score", "cmap": scale.cmap, "norm": scale.norm}
                 if by_score
                 else {"color": ("#efac62", "#76addb")[i]}
             )
-            fields.to_crs(crs).plot(ax=ax, linewidth=0.45, edgecolor="#203446", **style)
-        ax.set(xlim=(xmin, xmax), ylim=(ymin, ymax), aspect="equal", xlabel="", ylabel="")
+            clipped = fields.geometry.make_valid().intersection(box(*bbox))
+            fields.set_geometry(clipped).to_crs(crs).plot(
+                ax=ax, linewidth=0.45, edgecolor="#203446", **style
+            )
         ax.set_title(f"{label}   ·   {len(fields)} polygons", loc="left", fontsize=11)
+    if disagreement is not None:
+        ax = axes[-1]
+        ax.set_title("Where the maps disagree", loc="left", fontsize=11)
+        legend = []
+        for geom, name, color in zip(
+            disagreement,
+            ("First only", "Both", "Second only"),
+            ("#ce702f", "#117271", "#8261aa"),
+            strict=True,
+        ):
+            if geom.area:
+                gpd.GeoSeries([geom], crs=disagreement.crs).to_crs(crs).plot(ax=ax, color=color)
+            legend.append(Patch(color=color, label=f"{name}\n{geom.area / 10_000:.1f} ha"))
+        ax.legend(handles=legend, loc="upper center", bbox_to_anchor=(0.5, 0), ncol=3, fontsize=8)
+    for ax in axes:
+        ax.set(xlim=(xmin, xmax), ylim=(ymin, ymax), aspect="equal", xlabel="", ylabel="")
         ax.set_facecolor("#f0f3f4")
         ax.set_xticks([])
         ax.set_yticks([])
@@ -172,7 +302,7 @@ def plot_fields(layers, bbox, title, path, *, by_score=False):
             ax.text(x + 250, y + 0.01 * (ymax - ymin), "500 m", ha="center", fontsize=8)
     fig.suptitle(title, fontsize=15)
     if by_score:
-        fig.colorbar(scale, ax=axes[0].tolist(), shrink=0.8, label="FTW field score (0–100)")
+        fig.colorbar(scale, ax=axes.tolist(), shrink=0.8, label="FTW field score (0–100)")
     fig.supxlabel("Fields of The World   ·   Taylor Geospatial   ·   CC BY 4.0", fontsize=9)
     fig.savefig(path, dpi=180)
     if "ipykernel" in sys.modules:
@@ -219,15 +349,12 @@ def audit_reference(layers, reference, bbox, bootstrap, tag):
     )
 
 
-def main():
-    """Compare the editions, then run the optional time series and reference audit."""
-    args = parse_args()
-    bbox = tuple(float(v) for v in args.bbox.split(","))
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    area_tag = "_".join(f"{v:g}" for v in bbox)
-    tag = f"{args.year}_{area_tag}"
-    first = query_layer(1, args.year, bbox, area_tag)
-    second = query_layer(2, args.year, bbox, area_tag)
+def compare_year(year, bbox, area_tag, reference, args):
+    """Explain the count difference and, if possible, audit both releases for one year."""
+    print(f"\nFTW comparison for {year}")
+    tag = f"{year}_{area_tag}"
+    first = query_layer(1, year, bbox, area_tag)
+    second = query_layer(2, year, bbox, area_tag)
     layers = {"First edition": first, "Second edition": second}
 
     confidence = first["confidence"]
@@ -238,14 +365,23 @@ def main():
     )
     print(f"Second edition median field score is {fmt(second['score'].median(), 1)} out of 100.")
     print("Both maps include all predictions without thresholding.")
-    summary = compare_footprints(first, second, bbox)
-    print(f"\n{'Edition':<18} {'Polygons':>9} {'Area in box (ha)':>18}")
-    print(f"{'First':<18} {len(first):>9} {summary['first_ha']:>18.1f}")
-    print(f"{'Second':<18} {len(second):>9} {summary['second_ha']:>18.1f}")
+    summary, parts, unmatched = compare_footprints(first, second, bbox)
+    print("\nFields with area in the box, grouped by how many fields they overlap in the other map")
+    print(
+        f"{'Edition':<10} {'In box':>8} {'None':>8} {'One':>8} {'Multiple':>10} {'Area (ha)':>12}"
+    )
+    for label in ("first", "second"):
+        print(
+            f"{label.title():<10} {summary[label + '_in_box']:>8} "
+            f"{summary[label + '_no_overlap']:>8} {summary[label + '_one_overlap']:>8} "
+            f"{summary[label + '_multiple_overlaps']:>10} {summary[label + '_ha']:>12.1f}"
+        )
     print(
         f"Shared footprint covers {summary['both_ha']:.1f} ha. "
         f"Intersection over union is {fmt(summary['footprint_iou'])}."
     )
+    if args.probabilities:
+        summary["first_unmatched_probability"] = explain_disagreement(unmatched, year)
     (OUTPUT_DIR / f"footprints_{tag}.json").write_text(
         json.dumps(summary, indent=2), encoding="utf-8"
     )
@@ -253,31 +389,12 @@ def main():
     plot_fields(
         layers,
         bbox,
-        f"FTW predictions{location} in {args.year}",
+        f"FTW predictions{location} in {year}",
         OUTPUT_DIR / f"editions_{tag}.png",
+        disagreement=parts,
     )
 
-    if args.history:
-        history = {
-            year: second if year == args.year else query_layer(2, year, bbox, area_tag)
-            for year in HISTORY_YEARS
-        }
-        plot_fields(
-            history,
-            bbox,
-            f"Second-edition predictions{location} over time",
-            OUTPUT_DIR / f"history_{area_tag}.png",
-            by_score=True,
-        )
-
-    reference = None
-    if Path(args.reference).exists():
-        reference = inside_bbox(gpd.read_file(args.reference), bbox)
-    if reference is None or reference.empty:
-        print(
-            f"\nSkipping the reference audit. No reference fields available from {args.reference}."
-        )
-    else:
+    if reference is not None and not reference.empty:
         audit_reference(layers, reference, bbox, args.bootstrap, tag)
         # Use the audit selection for all three layers of the interactive reference map.
         layers = {label: inside_bbox(fields, bbox) for label, fields in layers.items()}
@@ -287,6 +404,39 @@ def main():
     web_map = show_comparison(list(layers.values()), labels=list(layers), output_html=str(path))
     show_in_notebook(web_map)
     print(f"\nToggle the layers in {path}")
+    return second
+
+
+def main():
+    """Compare the requested years against the same reference and optionally plot history."""
+    args = parse_args()
+    if "ipykernel" not in sys.modules:
+        # The script saves PNGs and needs no desktop display or Tk installation.
+        os.environ.setdefault("MPLBACKEND", "Agg")
+    bbox = tuple(float(v) for v in args.bbox.split(","))
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    area_tag = "_".join(f"{v:g}" for v in bbox)
+    reference = None
+    if Path(args.reference).exists():
+        reference = inside_bbox(gpd.read_file(args.reference), bbox)
+    if reference is None or reference.empty:
+        print(f"Skipping the reference audit. No reference fields available from {args.reference}.")
+
+    years = (args.year,) if args.year else (2024, 2025)
+    second = {year: compare_year(year, bbox, area_tag, reference, args) for year in years}
+    if args.history:
+        history = {
+            year: second[year] if year in second else query_layer(2, year, bbox, area_tag)
+            for year in HISTORY_YEARS
+        }
+        location = " near Belen, New Mexico" if args.bbox == DEFAULT_BBOX else ""
+        plot_fields(
+            history,
+            bbox,
+            f"Second-edition predictions{location} over time",
+            OUTPUT_DIR / f"history_{area_tag}.png",
+            by_score=True,
+        )
 
 
 if __name__ == "__main__":

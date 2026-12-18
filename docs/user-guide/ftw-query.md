@@ -62,10 +62,25 @@ count without changing the mapped area. It also demonstrates each edition's
 filter offline.
 
 [Example 21](https://github.com/montimaj/agribound/blob/main/examples/notebooks/21_published_ftw_audit.ipynb)
-queries the same area in 2024 or 2025 from both releases. It maps the unfiltered
-predictions side by side and measures the hectares covered by each and by both.
-The footprint intersection over union measures spatial agreement. A reference
-layer is optional and enables a separate boundary audit for each edition.
+compares unfiltered predictions for 2024 and 2025. Set `YEAR` or pass `--year`
+to select one year. The third panel shows hectares shared by both maps and
+hectares unique to each. The table counts fields overlapping zero, one or
+multiple fields in the other edition inside the study box. Only positive
+area counts. Small overlaps can come from shifts in the boundaries.
+
+For first-edition fields with no overlap, the example samples the second
+edition's [field probability raster](https://source.coop/ftw/global-data-2e/raster)
+at pixel centres inside each whole field. It reports how many average below
+the publisher's 10% extraction threshold. FTW applies the threshold to new
+candidates. Sampling old outlines cannot establish why a particular field was
+excluded. Fields without a complete tile or a pixel centre are reported
+separately. Set `CHECK_PROBABILITIES = False` or pass `--no-probabilities`
+to skip these additional reads.
+
+Footprint intersection over union measures spatial agreement. To check
+accuracy, pass `--reference PATH` to audit both editions against the same
+reference boundaries. Check the reference dates and coverage before
+interpreting precision and recall.
 Set `SHOW_HISTORY = True` in the notebook or pass `--history` to the script
 to compare second-edition predictions for 2018, 2020 and 2025.
 
