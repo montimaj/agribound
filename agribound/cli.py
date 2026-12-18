@@ -1002,7 +1002,19 @@ def evaluate(
     required=True,
     help="AOI: vector file, bbox:minx,miny,maxx,maxy (EPSG:4326), or WKT.",
 )
-@click.option("--year", default=None, type=int, help="Optional FTW prediction year filter.")
+@click.option(
+    "--edition",
+    type=click.IntRange(1, 2),
+    default=1,
+    show_default=True,
+    help="Published FTW edition. Choose 2 for annual polygons from 2017 through 2025.",
+)
+@click.option("--year", default=None, type=int, help="FTW prediction year. Omit for all years.")
+@click.option(
+    "--min-score",
+    type=click.FloatRange(0, 100),
+    help="Edition 2 only. Minimum mean field probability inside the polygon (0-100).",
+)
 @click.option("--label", default="field", help="Optional FTW label filter. Default: field.")
 @click.option(
     "--clip/--no-clip",
@@ -1058,7 +1070,7 @@ def evaluate(
     "--min-confidence",
     default=None,
     type=float,
-    help="Keep only polygons whose published confidence is at least this value.",
+    help="Edition 1 only. Keep polygons with confidence at least this high.",
 )
 @click.option(
     "--keep-null-confidence/--drop-null-confidence",
@@ -1072,13 +1084,15 @@ def evaluate(
     show_default=True,
     type=click.Choice(["by-admin-conf", "raw"]),
     help=(
-        "Published FTW layout: 'by-admin-conf' (alpha/results-by-admin-conf, partitioned "
+        "First-edition layout: 'by-admin-conf' (alpha/results-by-admin-conf, partitioned "
         "by country/subdivision) or 'raw' (legacy alpha/results)."
     ),
 )
 def query_ftw_cmd(
     study_area,
+    edition,
     year,
+    min_score,
     label,
     clip,
     output,
@@ -1099,12 +1113,13 @@ def query_ftw_cmd(
     """Query already-published FTW prediction polygons for an AOI."""
     from agribound.ftw_query import query_ftw
 
-    # Confidence/layout options are forwarded when given; otherwise query_ftw's
-    # own defaults apply (the same values shown in --help).
+    # Forward only explicit overrides of the edition and filter defaults.
     ctx = click.get_current_context()
-    confidence_options = {
+    query_options = {
         name: value
         for name, value in (
+            ("edition", edition),
+            ("min_score", min_score),
             ("min_confidence", min_confidence),
             ("keep_null_confidence", keep_null_confidence),
             ("layout", layout),
@@ -1112,29 +1127,38 @@ def query_ftw_cmd(
         if ctx.get_parameter_source(name) in _EXPLICIT_SOURCES
     }
     parsed_columns = list(columns) if columns else None
-    gdf = query_ftw(
-        study_area=study_area,
-        year=year,
-        label=label or None,
-        clip=clip,
-        output_path=output,
-        output_format=output_format,
-        source_url=source_url,
-        manifest_path=manifest_path,
-        tile_dir=tile_dir,
-        cache_dir=cache_dir,
-        source_backend=source_backend,
-        max_features=max_features,
-        columns=parsed_columns,
-        deduplicate=deduplicate,
-        dst_crs=dst_crs,
-        **confidence_options,
-    )
+    try:
+        gdf = query_ftw(
+            study_area=study_area,
+            year=year,
+            label=label or None,
+            clip=clip,
+            output_path=output,
+            output_format=output_format,
+            source_url=source_url,
+            manifest_path=manifest_path,
+            tile_dir=tile_dir,
+            cache_dir=cache_dir,
+            source_backend=source_backend,
+            max_features=max_features,
+            columns=parsed_columns,
+            deduplicate=deduplicate,
+            dst_crs=dst_crs,
+            **query_options,
+        )
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
 
     if output:
-        click.echo(f"Queried {len(gdf)} published FTW polygons → {output}")
+        # Redirected Windows consoles can use a code page without the arrow.
+        arrow = "→"
+        try:
+            arrow.encode(sys.stdout.encoding or "ascii")
+        except UnicodeEncodeError:
+            arrow = "->"
+        click.echo(f"Queried {len(gdf)} published FTW polygons {arrow} {output}")
         if gdf.attrs.get("provenance_path"):
-            click.echo(f"Provenance → {gdf.attrs['provenance_path']}")
+            click.echo(f"Provenance {arrow} {gdf.attrs['provenance_path']}")
     else:
         click.echo(f"Queried {len(gdf)} published FTW polygons")
 

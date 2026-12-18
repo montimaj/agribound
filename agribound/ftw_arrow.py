@@ -1,13 +1,20 @@
 """
 PyArrow backend for the published Fields of The World (FTW) Global polygons.
 
-The polygons are predictions of the PRUE model published on Source
+The first edition uses PRUE model predictions published on Source
 Cooperative (``source.coop/ftw/global-data``, CC-BY-4.0). This module reads
 them; it does not run FTW inference, and the polygons are model output, not
 ground truth.
 
-Layouts
--------
+Second edition
+--------------
+``edition=2`` reads the small vector index at ``source.coop/ftw/global-data-2e``
+and selects GeoParquet files by year and intersecting zone bounds. The
+per-polygon ``score`` is the mean field probability scaled to 0-100. It has
+different semantics from first-edition ``confidence``.
+
+First-edition layouts
+---------------------
 ``"by-admin-conf"`` (default; :data:`FTW_VECTOR_LAYOUTS`)
     ``predictions/vectors/alpha/results-by-admin-conf/admin:country_code=<CC>/
     <name>.parquet``: fiboa/vecorel GeoParquet partitioned by country (large
@@ -98,6 +105,17 @@ _SOURCE_COOP_ALIASES = (
 )
 
 _SOURCE_COOP_BUCKET = "us-west-2.opendata.source.coop"
+_SECOND_EDITION_ROOT = f"s3://{_SOURCE_COOP_BUCKET}/ftw/global-data-2e/"
+_SECOND_EDITION_INDEX = _SECOND_EDITION_ROOT + "index/vector.parquet"
+SECOND_EDITION_COLUMNS = (
+    "id",
+    "collection",
+    "metrics:area",
+    "metrics:perimeter",
+    "score",
+    "determination:datetime",
+    "determination:method",
+)
 
 #: Columns read by default (when present) in addition to requested columns.
 _DEFAULT_READ_COLUMNS = (
@@ -126,6 +144,35 @@ _S3_REQUEST_TIMEOUT_S = 120.0
 _S3_MAX_ATTEMPTS = 5
 
 
+def validate_edition_options(
+    edition: int,
+    layout: str,
+    year: int | str | None,
+    min_score: float | None,
+    min_confidence: float | None,
+    keep_null_confidence: bool,
+) -> None:
+    """Reject incompatible edition and filter combinations before accessing data."""
+    if edition not in (1, 2) or isinstance(edition, bool):
+        raise ValueError("FTW edition must be 1 or 2.")
+    if layout not in FTW_VECTOR_LAYOUTS:
+        raise ValueError(f"Unknown FTW layout {layout!r}. Choose from {tuple(FTW_VECTOR_LAYOUTS)}")
+    if edition == 1:
+        if min_score is not None:
+            raise ValueError("min_score requires FTW edition=2.")
+        return
+    if layout != DEFAULT_FTW_LAYOUT:
+        raise ValueError("The raw layout is only available for FTW edition=1.")
+    if min_confidence is not None or not keep_null_confidence:
+        raise ValueError(
+            "FTW edition=2 has no confidence layer. Use min_score to filter mean field probability."
+        )
+    if year is not None and (not str(year).isdecimal() or not 2017 <= int(year) <= 2025):
+        raise ValueError("FTW edition=2 covers prediction years 2017-2025.")
+    if min_score is not None and not 0 <= float(min_score) <= 100:
+        raise ValueError(f"min_score must be on the 0-100 scale, got {min_score}")
+
+
 def query_ftw_arrow(
     study_area_bounds: tuple[float, float, float, float] | list[float],
     source_url: str | Path | None = None,
@@ -138,6 +185,8 @@ def query_ftw_arrow(
     keep_null_confidence: bool = True,
     layout: str = DEFAULT_FTW_LAYOUT,
     index_cache_dir: str | Path | None = None,
+    edition: int = 1,
+    min_score: float | None = None,
 ) -> gpd.GeoDataFrame:
     """Query published FTW polygons that intersect a bounding box.
 
@@ -149,7 +198,7 @@ def query_ftw_arrow(
         GeoParquet file, directory, S3 prefix or glob (e.g.
         ``".../results-by-admin-conf/admin:country_code=*/*.parquet"``).
         ``https://data.source.coop/ftw/global-data/...`` is mapped to the raw
-        S3 prefix. *None* uses the prefix of *layout*.
+        S3 prefix. *None* uses the published source for the selected edition.
     year : int, str or None
         Prediction year, matched against ``determination:datetime``, else a
         ``year`` or ``time`` column (``[Jan 1, Jan 1 of the next year)`` in UTC).
@@ -166,9 +215,13 @@ def query_ftw_arrow(
         Keep rows whose confidence is null (default True). False drops
         them, also when *min_confidence* is None.
     layout : str
-        ``"by-admin-conf"`` or ``"raw"``; selects the default source.
+        First-edition source layout, either ``"by-admin-conf"`` or ``"raw"``.
     index_cache_dir : str, Path or None
         Directory for the cached partition-bounding-box index.
+    edition : int
+        Select the first edition (default) or the second edition (2, 2017-2025).
+    min_score : float or None
+        Minimum mean field probability on the 0-100 scale for the second edition.
 
     Returns
     -------
@@ -179,33 +232,47 @@ def query_ftw_arrow(
     Raises
     ------
     ValueError
-        For an unknown layout, or a confidence filter on a source without a
-        ``confidence`` column.
+        For an unknown edition or layout, incompatible filters, an unsupported
+        second-edition year, or a missing score or confidence column when filtering.
     """
-    if layout not in FTW_VECTOR_LAYOUTS:
-        raise ValueError(f"Unknown FTW layout {layout!r}. Choose from {tuple(FTW_VECTOR_LAYOUTS)}")
+    validate_edition_options(edition, layout, year, min_score, min_confidence, keep_null_confidence)
     min_confidence = validate_min_confidence(min_confidence)
-    source = _normalize_source_coop_path(str(source_url or FTW_VECTOR_LAYOUTS[layout]))
     minx, miny, maxx, maxy = (float(v) for v in study_area_bounds)
-    filesystem, files = _list_parquet_files(source)
-    bounds = _file_bounds(filesystem, files, source, index_cache_dir)
-    selected = [
-        f.path
-        for f in files
-        if bounds.get(f.path) is None or _bbox_intersects(bounds[f.path], (minx, miny, maxx, maxy))
-    ]
+    bbox = (minx, miny, maxx, maxy)
+    if edition == 2 and source_url is None:
+        source = _SECOND_EDITION_INDEX
+        resolved_layout = "by-zone"
+        filesystem, selected, n_listed = _second_edition_files(bbox, year)
+    else:
+        resolved_layout = layout if source_url is None else None
+        if source_url is not None and not str(source_url).strip():
+            raise ValueError("Provide a nonempty FTW source_url or omit it for the published data.")
+        source = _normalize_source_coop_path(str(source_url or FTW_VECTOR_LAYOUTS[layout]))
+        filesystem, files = _list_parquet_files(source)
+        bounds = _file_bounds(filesystem, files, source, index_cache_dir)
+        selected = [
+            f.path
+            for f in files
+            if bounds.get(f.path) is None or _bbox_intersects(bounds[f.path], bbox)
+        ]
+        n_listed = len(files)
     info: dict[str, Any] = {
         "source": source,
-        "layout": layout if source_url is None else None,
-        "n_files_listed": len(files),
+        "edition": edition,
+        "layout": resolved_layout,
+        "n_files_listed": n_listed,
         "n_files_opened": len(selected),
         "year": None if year is None else int(year),
         "label": label,
         "min_confidence": min_confidence,
         "keep_null_confidence": keep_null_confidence,
+        "min_score": min_score,
     }
+    if edition == 2 and source_url is None:
+        info["partitions"] = [f"s3://{path}" for path in selected]
     if not selected:
-        gdf = _empty_result(columns)
+        defaults = SECOND_EDITION_COLUMNS if edition == 2 else None
+        gdf = _empty_result(columns or defaults)
         gdf.attrs["ftw_query"] = info
         return gdf
 
@@ -225,8 +292,12 @@ def query_ftw_arrow(
     conf_expr = _confidence_expression(schema_names, min_confidence, keep_null_confidence)
     if conf_expr is not None:
         expr = expr & conf_expr
+    if min_score is not None:
+        if "score" not in schema_names:
+            raise ValueError("min_score was given, but this FTW source has no 'score' column.")
+        expr = expr & (ds.field("score") >= float(min_score))
 
-    read_columns = _select_columns(dataset.schema.names, columns)
+    read_columns = _select_columns(dataset.schema.names, columns, edition)
     scanner = dataset.scanner(columns=read_columns, filter=expr)
     table = scanner.head(int(max_features)) if max_features is not None else scanner.to_table()
     gdf = _table_to_geodataframe(table)
@@ -271,8 +342,13 @@ def _normalize_source_coop_path(source: str) -> str:
     the dataset README) and ``s3://us-west-2.opendata.source.coop/ftw/
     global-data/...`` (the account path, which does not exist as an S3 key)
     both become ``s3://us-west-2.opendata.source.coop/tge-labs/ftw-global-data/...``.
+    For the second edition, the HTTPS mirror and ``s3://ftw/global-data-2e/``
+    alias both resolve to the same public bucket under ``ftw/global-data-2e/``.
     Other strings are returned unchanged.
     """
+    for alias in ("https://data.source.coop/ftw/global-data-2e/", "s3://ftw/global-data-2e/"):
+        if source.startswith(alias):
+            return _SECOND_EDITION_ROOT + source[len(alias) :]
     for alias in _SOURCE_COOP_ALIASES:
         if source.startswith(alias):
             return FTW_GLOBAL_DATA_S3 + source[len(alias) :]
@@ -332,6 +408,34 @@ def _s3_filesystem(bucket: str):
         request_timeout=_S3_REQUEST_TIMEOUT_S,
         retry_strategy=pafs.AwsStandardS3RetryStrategy(max_attempts=_S3_MAX_ATTEMPTS),
     )
+
+
+def _second_edition_files(
+    bbox: tuple[float, float, float, float], year: int | str | None
+) -> tuple[Any, list[str], int]:
+    """Select all intersecting zone files, including fields extending across a zone edge."""
+    import pyarrow.parquet as pq
+
+    filesystem = _s3_filesystem(_SOURCE_COOP_BUCKET)
+    # The HTTPS href is consistent across years. The 2017 s3_href uses a proxy alias.
+    path = _SECOND_EDITION_INDEX.removeprefix("s3://")
+    with pq.ParquetFile(path, filesystem=filesystem) as index:
+        columns = ["year", "href", *_FLAT_BBOX_COLUMNS]
+        if not set(columns).issubset(index.schema_arrow.names):
+            raise ValueError("FTW vector index must contain year, href and bounding box columns.")
+        rows = index.read(columns=columns).to_pylist()
+    target_year = int(year) if year is not None else None
+    selected = []
+    for row in rows:
+        if target_year is not None and row["year"] != target_year:
+            continue
+        if not _bbox_intersects([row[key] for key in _FLAT_BBOX_COLUMNS], bbox):
+            continue
+        source = _normalize_source_coop_path(row["href"])
+        if not source.startswith(_SECOND_EDITION_ROOT + "vector/"):
+            raise ValueError(f"Unexpected FTW second-edition vector index URL: {source!r}")
+        selected.append(source.removeprefix("s3://"))
+    return filesystem, sorted(selected), len(rows)
 
 
 def _list_parquet_files(source: str) -> tuple[Any, list[_FileEntry]]:
@@ -719,9 +823,11 @@ def validate_min_confidence(min_confidence: float | None) -> float | None:
 
 
 def _select_columns(
-    schema_names: list[str], requested: list[str] | tuple[str, ...] | None
+    schema_names: list[str], requested: list[str] | tuple[str, ...] | None, edition: int = 1
 ) -> list[str]:
     wanted = set(_DEFAULT_READ_COLUMNS) | {"geometry"}
+    if edition == 2:
+        wanted.update(SECOND_EDITION_COLUMNS)
     wanted.update(c for c in _FLAT_BBOX_COLUMNS if c in schema_names)
     if requested is not None:
         wanted.update(str(column) for column in requested)

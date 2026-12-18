@@ -421,7 +421,13 @@ ftw = ab.query_ftw(
 
 ```bash
 agribound query-ftw --study-area "bbox:-106.80,34.60,-106.75,34.65" --year 2024 -o ftw_2024.parquet
+agribound query-ftw --study-area "bbox:-106.80,34.60,-106.75,34.65" --edition 2 --year 2020 -o ftw_2020.parquet
 ```
+
+For the [second edition](https://source.coop/ftw/global-data-2e) (2017–2025),
+pass `edition=2` (CLI `--edition 2`). The optional `min_score` filter
+(`--min-score`) uses the mean field probability inside each polygon (0-100).
+Omit `year` for all years in the selected edition.
 
 With `clip=True` (the default), polygons that cross the AOI boundary are
 clipped, their `metrics:area` and `metrics:perimeter` are recomputed from the
@@ -503,11 +509,11 @@ Example scripts and notebooks are in [`examples/`](https://github.com/montimaj/a
 | [14_dinov3_sam2_ensemble.py](https://github.com/montimaj/agribound/blob/main/examples/14_dinov3_sam2_ensemble.py) | [notebook](https://github.com/montimaj/agribound/blob/main/examples/notebooks/14_dinov3_sam2_ensemble.ipynb) | Fine-tuned DINOv3 with and without SAM 2 on five sources |
 | [15_pampas_semi_supervised.py](https://github.com/montimaj/agribound/blob/main/examples/15_pampas_semi_supervised.py) | [notebook](https://github.com/montimaj/agribound/blob/main/examples/notebooks/15_pampas_semi_supervised.ipynb) | Label-free chain: embeddings → LULC filter → SAM 2, compared with Delineate-Anything v2 on Sentinel-2 and SPOT |
 | [16_usa_usgs_naip_plus.py](https://github.com/montimaj/agribound/blob/main/examples/16_usa_usgs_naip_plus.py) | [notebook](https://github.com/montimaj/agribound/blob/main/examples/notebooks/16_usa_usgs_naip_plus.ipynb) | USGS NAIP Plus without Earth Engine (contributed by Jeremy Rapp) |
-| [17_query_published_ftw_polygons.py](https://github.com/montimaj/agribound/blob/main/examples/17_query_published_ftw_polygons.py) | [notebook](https://github.com/montimaj/agribound/blob/main/examples/notebooks/17_query_published_ftw_polygons.ipynb) | Offline `query_ftw` demo with a local tile store (contributed by Jeremy Rapp) |
+| [17_query_published_ftw_polygons.py](https://github.com/montimaj/agribound/blob/main/examples/17_query_published_ftw_polygons.py) | [notebook](https://github.com/montimaj/agribound/blob/main/examples/notebooks/17_query_published_ftw_polygons.ipynb) | Offline `query_ftw` demo with a local tile store and a comparison of both FTW editions (contributed by Jeremy Rapp) |
 | [18_agent_orchestration.py](https://github.com/montimaj/agribound/blob/main/examples/18_agent_orchestration.py) | [notebook](https://github.com/montimaj/agribound/blob/main/examples/notebooks/18_agent_orchestration.ipynb) | Agent tools and a dry-run plan with the human confirmation gate |
 | [19_hpc_tiling.py](https://github.com/montimaj/agribound/blob/main/examples/19_hpc_tiling.py) | [notebook](https://github.com/montimaj/agribound/blob/main/examples/notebooks/19_hpc_tiling.ipynb) | Tiling, two-phase runs and merging with `agribound.hpc` |
 | [20_stratified_evaluation.py](https://github.com/montimaj/agribound/blob/main/examples/20_stratified_evaluation.py) | [notebook](https://github.com/montimaj/agribound/blob/main/examples/notebooks/20_stratified_evaluation.ipynb) | Stratified, size-class and boundary evaluation against NMOSE with bootstrap intervals; overall object and boundary metrics on Landsat, Sentinel-2, SPOT and NAIP of 2018 and with and without the crop filter |
-| [21_published_ftw_audit.py](https://github.com/montimaj/agribound/blob/main/examples/21_published_ftw_audit.py) | [notebook](https://github.com/montimaj/agribound/blob/main/examples/notebooks/21_published_ftw_audit.ipynb) | Published FTW polygons evaluated against NMOSE |
+| [21_published_ftw_audit.py](https://github.com/montimaj/agribound/blob/main/examples/21_published_ftw_audit.py) | [notebook](https://github.com/montimaj/agribound/blob/main/examples/notebooks/21_published_ftw_audit.ipynb) | Compare both FTW editions near Belen, New Mexico, with optional reference evaluation and second-edition time series |
 | [22_global_south_spot_pan.py](https://github.com/montimaj/agribound/blob/main/examples/22_global_south_spot_pan.py) | [notebook](https://github.com/montimaj/agribound/blob/main/examples/notebooks/22_global_south_spot_pan.ipynb) | Delineate-Anything v2 on SPOT 6/7 panchromatic (1.5 m, restricted) in six farming landscapes of the Global South |
 | [23_tree_crops.py](https://github.com/montimaj/agribound/blob/main/examples/23_tree_crops.py) | [notebook](https://github.com/montimaj/agribound/blob/main/examples/notebooks/23_tree_crops.ipynb) | Tree crops (an oil palm estate, oil palm smallholders, almond and pistachio orchards, olive groves) against RSPO, DWR / Land IQ and SIGPAC reference boundaries: Delineate-Anything v2 (released and fine-tuned), DINOv3 (fine-tuned), SAM 2, FTW and embeddings on SPOT-Pan, NAIP, Landsat PAN and Sentinel-2, and the crop filter with and without `lulc_tree_crops` |
 

@@ -601,6 +601,9 @@ class ResolvabilityInput(_Model):
         description="Use published FTW prediction polygons as the field-size sample (network; "
         "model predictions, not ground truth)",
     )
+    edition: Literal[1, 2] = Field(
+        1, description="FTW edition for use_published_ftw. Choose 2 for 2017-2025."
+    )
     median_field_area_ha: float | None = Field(
         None, gt=0, description="A representative field area in hectares (one square field)"
     )
@@ -742,12 +745,18 @@ class RecommendOutput(BaseModel):
 
 class FtwQueryInput(_Model):
     study_area: str | None = None
+    edition: Literal[1, 2] = Field(
+        1, description="Published FTW edition. Choose 1 for 2024-2025 or 2 for 2017-2025."
+    )
     year: int | None = Field(None, description="Filter on the polygons' year/time column")
+    min_score: float | None = Field(
+        None, ge=0, le=100, description="Edition 2 only. Minimum mean field probability (0-100)."
+    )
     min_confidence: float | None = Field(
         None,
         ge=0,
         le=100,
-        description="Keep polygons with confidence >= this value, on the published 0-100 "
+        description="Edition 1 only. Keep polygons with confidence >= this value, on the 0-100 "
         "scale (query_ftw min_confidence; the dataset README recommends 69)",
     )
     keep_null_confidence: bool = Field(
@@ -1167,10 +1176,10 @@ def _field_sample(ctx: ToolContext, inp: Any) -> tuple[Any, str, int, list[str],
             raise AgentToolError(f"No reference polygons in {reference!r} (after AOI selection).")
         return gdf, f"reference:{reference}", dropped, notes, {}
     if use_ftw:
-        gdf = _query_ftw(ctx, inp.study_area, inp.year, None, None, clip=False)
+        gdf = _query_ftw(ctx, inp.study_area, inp.year, None, None, clip=False, edition=inp.edition)
         notes.append(
-            "Field sizes from published FTW predictions (model output, not ground truth); "
-            "polygons crossing the study-area edge are kept whole."
+            f"Field sizes come from published FTW edition {inp.edition} predictions. "
+            "Polygons crossing the study-area edge are kept whole."
         )
         gdf, dropped = _clean_polygons(gdf)
         if len(gdf) == 0:
@@ -1643,6 +1652,8 @@ def _query_ftw(
     max_features: int | None,
     *,
     clip: bool,
+    edition: int = 1,
+    min_score: float | None = None,
     keep_null_confidence: bool = True,
     output_path: Path | None = None,
 ) -> Any:
@@ -1658,6 +1669,10 @@ def _query_ftw(
     }
     if output_path is not None:
         kwargs["output_path"] = str(output_path)
+    if edition != 1:
+        kwargs["edition"] = edition
+    if min_score is not None:
+        kwargs["min_score"] = min_score
     if min_confidence is not None:
         kwargs["min_confidence"] = min_confidence
     if not keep_null_confidence:
@@ -1675,6 +1690,8 @@ def query_published_ftw_tool(ctx: ToolContext, inp: FtwQueryInput) -> FtwQueryOu
 
     study_area = ctx.resolve_study_area(inp.study_area)
     key = [study_area, inp.year, inp.min_confidence, inp.keep_null_confidence, inp.max_features]
+    if inp.edition == 2:
+        key.extend([inp.edition, inp.min_score])
     tag = _sha1(json.dumps(key))[:10]
     out = ctx.workdir / "ftw" / f"ftw_published_{tag}.gpkg"
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -1685,14 +1702,21 @@ def query_published_ftw_tool(ctx: ToolContext, inp: FtwQueryInput) -> FtwQueryOu
         inp.min_confidence,
         inp.max_features,
         clip=True,
+        edition=inp.edition,
+        min_score=inp.min_score,
         keep_null_confidence=inp.keep_null_confidence,
         output_path=out,
     )
     per_year = _year_counts(gdf)
     notes = [
-        "Published FTW polygons are predictions of the FTW models, not ground truth.",
+        f"Published FTW edition {inp.edition} polygons are model predictions.",
         "Polygons are clipped to the study area.",
     ]
+    if inp.edition == 2:
+        notes.append(
+            "The score is the mean field probability (0-100) inside the original polygon. "
+            "Use spatial overlap to compare years because polygon IDs are year-specific."
+        )
     if per_year is not None and len(per_year) > 1:
         notes.append(
             f"The polygons span several prediction years {per_year}: a field predicted in "

@@ -119,7 +119,13 @@ See [Evaluation](evaluation.md) for the metric definitions.
 
 ```bash
 agribound query-ftw --study-area "bbox:-106.80,34.60,-106.75,34.65" --year 2024 -o ftw.parquet
+agribound query-ftw --study-area "bbox:-106.80,34.60,-106.75,34.65" --edition 2 --year 2020 --min-score 20 -o ftw_2020.parquet
 ```
+
+Use `--edition 2` for the [2017–2025 polygons](ftw-query.md#second-edition)
+and optionally set `--min-score` to filter by mean field probability (0–100).
+The default `--edition 1` keeps the original layouts and confidence options.
+Omitting `--year` queries all years in the selected edition.
 
 Options: `--year`, `--label` (default `field`), `--clip/--no-clip`,
 `-o/--output`, `--output-format`, `--source-backend {auto,pyarrow,manifest}`,

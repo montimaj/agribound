@@ -11,6 +11,11 @@ and queries it with the ``manifest`` backend (clipped, unclipped and an empty
 AOI). The synthetic tiles use the legacy ``raw`` layout columns (``label``,
 ``time``).
 
+A second pair of synthetic tiles illustrates the two editions for 2024.
+One field splits in two, so the counts differ but the footprint is the same.
+Compare the unfiltered layers on the map, then try ``min_confidence`` and
+``min_score`` separately. Only the basemap needs a network connection.
+
 Live data: without ``manifest_path``/``tile_dir``, ``query_ftw`` reads the
 public Source Cooperative GeoParquet with PyArrow. The default layout
 ``"by-admin-conf"`` (``alpha/results-by-admin-conf``, partitioned by country
@@ -18,13 +23,14 @@ and subdivision) holds 2024 and 2025 predictions with a ``confidence`` column
 (0-100); the dataset README recommends ``min_confidence=69``. Null confidence
 means the confidence raster has no data at the field, not a low score, and
 it is common: on 2026-09-27 it was null for all rows of the New Mexico
-partition and 99.7 % of New South Wales. See example 21 for a live query and
-an evaluation against reference boundaries.
+partition and 99.7 % of New South Wales.
 
-Runtime: about a second (tested 2026-09-27).
+The second edition (``edition=2``, 2017-2025) reports mean field probability
+inside each polygon (``score``, 0-100). Example 21 compares the published
+layers and optionally evaluates both against reference boundaries.
 
 Prerequisites:
-    pip install agribound
+    pip install -e .
     Run from the repository root: python examples/17_query_published_ftw_polygons.py
 """
 
@@ -37,9 +43,11 @@ import tempfile
 from pathlib import Path
 
 import geopandas as gpd
+import pandas as pd
 from shapely.geometry import box
 
 import agribound as ab
+from agribound.visualize import show_comparison
 
 # Paths below are relative to the repository root. The notebook version of this
 # script runs from examples/notebooks/, so it changes to the repository root first.
@@ -111,6 +119,58 @@ def build_synthetic_ftw_store(base_dir: Path) -> tuple[Path, Path, Path]:
     return manifest_path, tile_dir, aoi_path
 
 
+def compare_editions(workspace: Path) -> None:
+    """Compare two local 2024 files, then try each edition's own filter."""
+    bounds = (-106.795, 34.608, -106.765, 34.626)
+    west = box(-106.792, 34.61, -106.78, 34.624)
+    east = box(-106.778, 34.61, -106.768, 34.624)
+    north_half = box(-106.792, 34.617, -106.78, 34.624)
+    south_half = box(-106.792, 34.61, -106.78, 34.617)
+    first_path = workspace / "first.parquet"
+    second_path = workspace / "second.parquet"
+    date = pd.Timestamp("2024-01-01", tz="UTC")
+    gpd.GeoDataFrame(
+        {"id": ["A", "B"], "determination:datetime": date, "confidence": [82, None]},
+        geometry=[west, east],
+        crs=4326,
+    ).to_parquet(first_path, index=False, write_covering_bbox=True)
+    gpd.GeoDataFrame(
+        {
+            "id": ["C", "D", "E"],
+            "collection": "ftw-s2-2024",
+            "determination:datetime": date,
+            "score": [32, 55, 83],
+        },
+        geometry=[north_half, south_half, east],
+        crs=4326,
+    ).to_parquet(second_path, index=False, write_covering_bbox=True)
+
+    # Remove source_url to query the published data for the same year and box.
+    first = dict(study_area=bounds, year=2024, edition=1, source_url=str(first_path))
+    second = dict(study_area=bounds, year=2024, edition=2, source_url=str(second_path))
+    one = ab.query_ftw(**first)
+    two = ab.query_ftw(**second)
+    print("\nSynthetic fields in 2024, before filtering")
+    print(f"{'Edition':<12} {'Polygons':>8} {'Footprint (ha)':>16}")
+    for label, fields in (("First", one), ("Second", two)):
+        area = fields.to_crs(6933).geometry.union_all().area / 10_000
+        print(f"{label:<12} {len(fields):>8} {area:>16.1f}")
+
+    # These filters illustrate separate questions. The maps use the unfiltered layers.
+    kept = ab.query_ftw(**first, min_confidence=69, keep_null_confidence=False)
+    scored = ab.query_ftw(**second, min_score=50)
+    print(f"First edition with known confidence >= 69 keeps {kept.id.tolist()}")
+    print(f"Second edition with score >= 50 keeps {scored.id.tolist()}")
+    path = OUTPUT_DIR / "map_ftw_editions.html"
+    comparison = show_comparison(
+        [one, two],
+        labels=["Synthetic 2024 · First edition", "Synthetic 2024 · Second edition"],
+        output_html=str(path),
+    )
+    show_in_notebook(comparison)
+    print(f"Toggle the synthetic boundaries in {path}")
+
+
 def show_in_notebook(web_map):
     """Display *web_map* inline when this file runs as a Jupyter notebook."""
     if "ipykernel" in sys.modules:
@@ -172,6 +232,8 @@ def main() -> None:
     web_map = ab.show_boundaries(clipped, output_html=str(OUTPUT_DIR / "map_ftw_demo_clipped.html"))
     show_in_notebook(web_map)
     print(f"\nMap of the clipped synthetic polygons: {OUTPUT_DIR / 'map_ftw_demo_clipped.html'}")
+    with tempfile.TemporaryDirectory(prefix="agribound-ftw-editions-") as tmp:
+        compare_editions(Path(tmp))
 
 
 if __name__ == "__main__":

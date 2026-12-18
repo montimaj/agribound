@@ -1,11 +1,16 @@
 # Query Published FTW Polygons
 
 `agribound.query_ftw` retrieves the published Fields of The World (FTW) Global
-prediction polygons (PRUE model predictions on Source Cooperative,
+prediction polygons (by default, PRUE predictions on Source Cooperative,
 `source.coop/ftw/global-data`, CC-BY-4.0) for an area of interest. It is a
 data-access helper: it does **not** run FTW inference, host FTW data, or turn
 FTW predictions into a ground-truth product. To run an FTW model yourself, use
 the `ftw` engine.
+
+| Edition | Published years | Filter |
+|---|---|---|
+| [First](https://source.coop/ftw/global-data) (default) | 2024–2025 in the default layout | `min_confidence` for 500 m cell reliability |
+| [Second](https://source.coop/ftw/global-data-2e) | 2017–2025 | `min_score` for mean field probability inside each polygon |
 
 ```python
 import agribound as ab
@@ -26,6 +31,81 @@ agribound query-ftw --study-area "bbox:-106.80,34.60,-106.75,34.65" --year 2024 
 That query returned 335 polygons from the `US_NM` partition in about 20-30 s
 in tests on 2026-09-26/27 (network-dependent). Keep AOIs small unless you
 expect a large result; `max_features` limits the rows for previews.
+
+## Second edition
+
+Pass `edition=2` and a prediction year to retrieve one year's boundaries.
+
+```python
+import agribound as ab
+
+fields = ab.query_ftw(
+    study_area="bbox:-106.80,34.60,-106.75,34.65",
+    edition=2,
+    year=2020,
+    output_path="belen_2020.parquet",
+)
+print(fields[["id", "collection", "score", "metrics:area"]].head())
+```
+
+```bash
+agribound query-ftw --study-area "bbox:-106.80,34.60,-106.75,34.65" \
+    --edition 2 --year 2020 -o belen_2020.parquet
+```
+
+Agribound reads the [published vector index](https://source.coop/ftw/global-data-2e/vector)
+and checks each zone file's actual bounds against the study area. This includes
+fields extending into the area from neighbouring UTM zones. PyArrow then
+filters the matching files by polygon bounding box. The coordinates are WGS 84
+longitude and latitude. The query record lists the index and selected file paths.
+An explicit `source_url` or a local tile store bypasses index discovery.
+
+The `score` is the mean field probability inside the original polygon, scaled
+to 0-100. It stays unchanged after clipping. A score of 80 does not imply an
+80 % chance that a boundary is correct. By default all scores are kept.
+For example, `min_score=20` (CLI `--min-score 20`) keeps scores of 20 and
+above. First-edition confidence thresholds have a different meaning and do
+not apply. Edition 2 rejects `min_confidence`, `keep_null_confidence=False`
+and `layout="raw"`.
+
+Omit `year` to retrieve all nine years. Each year's predictions are independent,
+so the same geometry can appear in multiple years. Group by
+`determination:datetime` or `collection` and compare by spatial overlap.
+The `id` column identifies a polygon within its year only. Imagery gaps in
+2017–2019 and differences in processing, especially in 2017, can affect
+counts and coverage. An empty result alone cannot establish the absence
+of fields.
+
+## Compare editions
+
+[Example 17](https://github.com/montimaj/agribound/blob/main/examples/notebooks/17_query_published_ftw_polygons.ipynb)
+uses synthetic GeoParquet files to show how a field split changes the polygon
+count without changing the mapped area. It also demonstrates each edition's
+filter offline.
+
+[Example 21](https://github.com/montimaj/agribound/blob/main/examples/notebooks/21_published_ftw_audit.ipynb)
+compares unfiltered predictions for 2024 and 2025. Set `YEAR` or pass `--year`
+to select one year. The third panel shows hectares shared by both maps and
+hectares unique to each. The table counts fields overlapping zero, one or
+multiple fields in the other edition inside the study box. Only positive
+area counts. Small overlaps can come from shifts in the boundaries.
+
+For first-edition fields with no overlap, the example samples the second
+edition's [field probability raster](https://source.coop/ftw/global-data-2e/raster)
+at pixel centres inside each whole field. It reports how many average below
+the publisher's 10 % extraction threshold. FTW applies the threshold to new
+candidates. Sampling old outlines cannot establish why a particular field was
+excluded. Fields without a complete tile or a pixel centre are reported
+separately. Set `CHECK_PROBABILITIES = False` or pass `--no-probabilities`
+to skip these additional reads.
+
+Footprint intersection over union measures spatial agreement. To check
+accuracy, pass `--reference PATH` to audit both editions against the same
+reference boundaries. Check the reference dates and coverage before
+interpreting precision and recall.
+
+Set `SHOW_HISTORY = True` in the notebook or pass `--history` to the script
+to compare second-edition predictions for 2018, 2020 and 2025.
 
 ## Clipping
 
@@ -74,6 +154,8 @@ The same query information is in `gdf.attrs["ftw_query"]`, and the path of
 the record in `gdf.attrs["provenance_path"]`.
 
 ## Layouts
+
+The following layouts apply to the first edition (the default).
 
 | `layout` | Prefix | Content |
 |---|---|---|
@@ -155,6 +237,8 @@ fit-for-purpose validation. The agent's `query_published_ftw` and
 
 - Kerner, H., et al. (2025). Fields of The World. *AAAI* 39(27), 28151-28159.
   <https://doi.org/10.1609/aaai.v39i27.35034>
+- Taylor Geospatial (2026). [Fields of The World 2nd Edition, 2017–2025](https://taylorgeospatial.org/news/ftw-2nd-edition-global-field-boundaries/).
+  [Dataset and limitations](https://source.coop/ftw/global-data-2e), CC BY 4.0.
 - Robinson, C., et al. (2026). The first global agricultural field boundary
   map at 10m resolution. arXiv:2605.11055 (preprint; dataset
   <https://source.coop/ftw/global-data>, CC-BY-4.0).

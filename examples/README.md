@@ -74,11 +74,11 @@ guard (ftw-tools' data-loader workers use the `spawn` start method).
 | 14 | [14_dinov3_sam2_ensemble.py](14_dinov3_sam2_ensemble.py) | Eastern Lea County | S2, Landsat, HLS, NAIP, SPOT (restricted) | DINOv3 (fine-tuned) ± SAM 2 | The pipeline's SAM stage and its size gate on five sources |
 | 15 | [15_pampas_semi_supervised.py](15_pampas_semi_supervised.py) | Pergamino, Argentina | embeddings, Sentinel-2, SPOT 6/7 (restricted) | embedding, LULC filter, SAM 2, Delineate-Anything | A label-free chain by hand: cluster → crop filter → SAM on S2 or embedding pseudo-RGB (each on every polygon, and in a variant that keeps parts over 50 ha unrefined), compared with Delineate-Anything v2 on S2 and SPOT |
 | 16 | [16_usa_usgs_naip_plus.py](16_usa_usgs_naip_plus.py) | Fresno County, California, USA | USGS NAIP Plus | Delineate-Anything | The source that needs no Earth Engine (LULC filter off) |
-| 17 | [17_query_published_ftw_polygons.py](17_query_published_ftw_polygons.py) | synthetic | local tile store | - | `query_ftw` with the manifest backend, offline |
+| 17 | [17_query_published_ftw_polygons.py](17_query_published_ftw_polygons.py) | synthetic | local tile store | - | Offline manifest query and comparison of both editions' boundaries and filters |
 | 18 | [18_agent_orchestration.py](18_agent_orchestration.py) | Beauce, France | - | agent tools | Read-only tools and `propose_run` without an LLM; `--llm` for a dry-run agent session; MCP configuration |
 | 19 | [19_hpc_tiling.py](19_hpc_tiling.py) | Beauce, France | Sentinel-2 | Delineate-Anything | `agribound.hpc` make → stage → delineate → merge locally |
 | 20 | [20_stratified_evaluation.py](20_stratified_evaluation.py) | San Juan Basin, New Mexico, USA | Sentinel-2 (or `--predicted`); Landsat, SPOT 6/7 (restricted), NAIP | Delineate-Anything, FTW | Stratified (sub-basin), size-class and boundary evaluation with bootstrap intervals for Delineate-Anything on Sentinel-2 2019; overall object and boundary metrics (no strata, size classes or intervals) for the same engine on Landsat, Sentinel-2, SPOT and NAIP of 2018, and for FTW and Delineate-Anything on Sentinel-2 2019 with and without the crop filter (`--resolution-year`, `--no-resolution`, `--no-lulc-comparison`; `--predicted` skips both comparisons) |
-| 21 | [21_published_ftw_audit.py](21_published_ftw_audit.py) | Belen, New Mexico, USA | published FTW polygons | - | `query_ftw` (confidence coverage) and evaluation against NMOSE |
+| 21 | [21_published_ftw_audit.py](21_published_ftw_audit.py) | Belen, New Mexico, USA | published FTW polygons | - | Map disagreement in 2024 and 2025, sample field probabilities and optionally audit against a reference or plot history with `--history` |
 | 22 | [22_global_south_spot_pan.py](22_global_south_spot_pan.py) | India, China, Argentina, Kenya, Egypt, Brazil | SPOT 6/7 panchromatic (restricted) | Delineate-Anything | Six study areas at 1.5 m (3 km squares; 6 km for the centre pivots), from smallholder paddies to centre pivots; crop filter as a separate step |
 | 23 | [23_tree_crops.py](23_tree_crops.py) | Ghana, Papua New Guinea, California (USA), Spain | SPOT 6/7 panchromatic (restricted), NAIP, Landsat 8/9 panchromatic, Sentinel-2, Google and TESSERA embeddings | Delineate-Anything (released and fine-tuned), DINOv3 (fine-tuned), SAM 2, FTW, embedding | Tree crops (oil palm estate and smallholders, almond and pistachio orchards, olive groves) evaluated against RSPO, DWR / Land IQ and SIGPAC references; Delineate-Anything and DINOv3 fine-tuned on the same labels near each site; the default crop filter and `lulc_tree_crops` as a separate step |
 
@@ -162,6 +162,11 @@ for 1.0 (the docstrings say which were).
   in the repository; the scripts expect
   `examples/NMOSE Field Boundaries/WUCB ag polys.shp`. Contact the author for
   access.
+- **FTW editions** (examples 17 and 21) require agribound from this checkout.
+  Example 21 compares both editions even without NMOSE. It queries Source
+  Cooperative and rewrites its outputs on each run. Use `--reference PATH`
+  for another reference layer, `--year 2024` or `--year 2025` for one year
+  and `--no-probabilities` to skip the raster reads.
 - **Large areas.** High-resolution sources (NAIP, SPOT) over large areas
   produce very large rasters; tile them with `agribound tiles` (example 19,
   `hpc/README.md`) rather than running one composite.

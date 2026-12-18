@@ -95,6 +95,11 @@ output models) drive the local loop and the MCP server.
 | `propose_run` | writes the plan YAML | validates a configuration and freezes it into a plan; runs nothing |
 | `execute_plan` | gated | asks the human to approve the plan and, only then, runs it |
 
+For [second-edition FTW polygons](ftw-query.md#second-edition), pass
+`edition=2` to `query_published_ftw` or to `estimate_resolvability` with
+`use_published_ftw=True`. Both accept a `year` from 2017 through 2025.
+`query_published_ftw` also accepts `min_score` on the 0–100 scale.
+
 The system prompt tells the model to ground every choice in tool output, keep
 package-default thresholds unless the user asked for a value, never change a
 threshold to increase or decrease the number of polygons, never modify a
