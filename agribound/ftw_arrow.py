@@ -1,8 +1,10 @@
 """
 PyArrow backend for the published Fields of The World (FTW) Global polygons.
 
-Source Cooperative publishes both editions under CC-BY-4.0. This module
-reads the predictions without running FTW inference.
+The first edition uses PRUE model predictions published on Source
+Cooperative (``source.coop/ftw/global-data``, CC-BY-4.0). This module reads
+them; it does not run FTW inference, and the polygons are model output, not
+ground truth.
 
 Second edition
 --------------

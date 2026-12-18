@@ -1,7 +1,7 @@
 # Agribound Examples
 
 Example scripts (`NN_*.py`) and notebook copies (`notebooks/NN_*.ipynb`, same
-code) for this checkout, plus the HPC scripts in [`hpc/`](hpc/) and the
+code) for agribound 1.0.1, plus the HPC scripts in [`hpc/`](hpc/) and the
 region definitions in [`regions/`](regions/). Each script's docstring states
 its data, assumptions, caveats and prerequisites; read it before running.
 
@@ -36,8 +36,7 @@ its data, assumptions, caveats and prerequisites; read it before running.
 
 3. Run from the repository root, for example
    `python examples/04_france_beauce_sentinel2.py`. Outputs go to
-   `outputs/<example>/`. Example 21 queries Source Cooperative and rewrites
-   its results on each run. For delineation, an existing output made with the same settings is
+   `outputs/<example>/`. An existing output made with the same settings is
    loaded instead of recomputed; one made with other settings, from a changed
    study-area file, or by a release whose results for those settings differ
    (1.0.0 outputs of the embedding engine or of SAM refinement, and outputs
@@ -161,11 +160,13 @@ for 1.0 (the docstrings say which were).
   the package author (sayantan.majumdar@dri.edu).
 - **NMOSE reference data** (examples 01, 12, 13, 14, 20, 21) are not included
   in the repository; the scripts expect
-  `examples/NMOSE Field Boundaries/WUCB ag polys.shp`. Example 21 compares the
-  two FTW editions even when this file is absent. Pass `--reference PATH`
-  to audit both against another layer. Contact the author for NMOSE access.
-  Use `--year 2024` or `--year 2025` to select one year and `--no-probabilities`
-  to skip sampling second-edition rasters over unmatched first-edition fields.
+  `examples/NMOSE Field Boundaries/WUCB ag polys.shp`. Contact the author for
+  access.
+- **FTW editions** (examples 17 and 21) require agribound from this checkout.
+  Example 21 compares both editions even without NMOSE. It queries Source
+  Cooperative and rewrites its outputs on each run. Use `--reference PATH`
+  for another reference layer, `--year 2024` or `--year 2025` for one year
+  and `--no-probabilities` to skip the raster reads.
 - **Large areas.** High-resolution sources (NAIP, SPOT) over large areas
   produce very large rasters; tile them with `agribound tiles` (example 19,
   `hpc/README.md`) rather than running one composite.

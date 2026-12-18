@@ -1,42 +1,53 @@
 """
-21 — Compare and audit two editions of published FTW polygons
+21 — Compare and Audit Published FTW Polygons (small AOI)
 
-Compare both Fields of The World (FTW) editions for 2024 and 2025.
-Set YEAR or pass --year to run one year. The default box covers part of
-the Rio Grande valley near Belen, New Mexico. Both queries
-keep all predictions. First-edition confidence measures reliability in
-a 500 m cell. Second-edition score measures mean field probability inside
-a polygon. A threshold on one cannot be transferred to the other.
+Downloads the published Fields of The World (FTW) global prediction polygons
+for a small study area with ``agribound.query_ftw`` and compares the two
+editions for 2024 and 2025. Set ``YEAR`` or pass ``--year`` for one year.
 
-The disagreement map separates shared land from land mapped by just one
-edition. The counts compare individual fields inside the box. A shared
-edge has zero area and does not count as overlap. A polygon can overlap
-several others, even if their boundaries differ only slightly.
+    1. Query both editions without filtering. First-edition ``confidence``
+       measures reliability in a 500 m cell. Second-edition ``score`` is
+       mean field probability inside the original polygon (0-100).
+    2. Count fields with zero, one or several overlaps in the other edition
+       and map the shared and exclusive hectares. Only positive area inside
+       the box counts. A small overlap can result from a boundary shift.
+    3. Sample second-edition field probabilities over whole first-edition
+       fields with no overlap. FTW applies its 10 % threshold to new
+       candidates, along with size and cropland filters. Sampling the old
+       boundaries cannot establish which candidates were rejected or which
+       edition is more accurate. Set ``CHECK_PROBABILITIES = False`` or pass
+       ``--no-probabilities`` to skip the raster reads.
+    4. If available, use the NMOSE WUCB polygons or another reference layer
+       with ``agribound.evaluate`` (one-to-one IoU matching, size classes,
+       bootstrap intervals, 10 m boundary tolerance). Compare both editions
+       with all layers restricted to the box by the same rule
+       (representative point inside the box).
 
-For first-edition fields with no overlap, sample the second edition's
-field-interior probabilities over the whole original field. FTW applies
-a 10% mean probability threshold to its own candidate polygons, along
-with size and cropland filters. Low means on the old outlines help explain
-disagreement. They cannot tell us exactly which candidates were rejected
-or which edition is more accurate. Set CHECK_PROBABILITIES = False or pass
---no-probabilities to skip the extra raster reads.
+Default AOI: 106.80-106.75 W, 34.60-34.65 N near Belen (Valencia County, New
+Mexico), in the Middle Rio Grande Conservancy District. Vintage mismatch:
+the FTW polygons are predictions for 2024 and 2025, while
+the registry is older: most filled ``Source`` values cite 2011-2016 NAIP
+and/or CDL imagery (387 of the 15,075 filled values over the whole registry
+cite only an OSE shapefile or "CW", without an imagery year); it is empty
+for every polygon of the default AOI (the script prints it). Fields that
+changed in between count as errors, so the scores measure agreement with an
+older registry, not only FTW's error. NMOSE may not include every field in
+the box (``count_fp_unassigned`` = FTW polygons overlapping no reference
+polygon).
 
-For a second-edition time series set SHOW_HISTORY = True or use --history.
-Each year's IDs are independent. Imagery gaps, particularly in the early
-years, and changes in processing can affect the comparison.
+Other regions: ``--bbox=minx,miny,maxx,maxy --reference PATH``. Without a
+reference layer the script skips the reference audit.
 
-If a reference layer is available, evaluate both editions with the same
-one-to-one matching, size classes, bootstrap intervals and 10 m boundary
-tolerance. The audit keeps whole polygons whose representative points lie
-inside the box. The default NMOSE registry is older than the predictions.
-Many populated Source values cite 2011–2016 imagery and the default area
-has missing dates. Land-use changes and incomplete reference coverage can
-affect all metrics. The comparison runs without the shapefile.
+Set ``SHOW_HISTORY = True`` or pass ``--history`` for a second-edition time
+series. Each year's IDs are independent. Imagery gaps and processing changes
+affect comparisons.
 
-Run from the repository root with python examples/21_published_ftw_audit.py
-after installing this checkout and matplotlib. Use --bbox=minx,miny,maxx,maxy
-and --reference PATH for another region. Network access to Source Cooperative
-is required. No model weights or Earth Engine credentials are needed.
+Prerequisites:
+    pip install -e . matplotlib
+    Network access to Source Cooperative (no model weights or Earth Engine)
+    Optional NMOSE shapefile at "examples/NMOSE Field Boundaries/WUCB ag polys.shp"
+    Run from the repository root: python examples/21_published_ftw_audit.py
+
 Fields of The World and Taylor Geospatial (CC BY 4.0)
 https://source.coop/ftw/global-data and https://source.coop/ftw/global-data-2e
 https://source.coop/ftw/global-data-2e/vector
@@ -353,6 +364,7 @@ def compare_year(year, bbox, area_tag, reference, args):
     """Explain the count difference and, if possible, audit both releases for one year."""
     print(f"\nFTW comparison for {year}")
     tag = f"{year}_{area_tag}"
+    # 1. Published FTW polygons ----------------------------------------------------------
     first = query_layer(1, year, bbox, area_tag)
     second = query_layer(2, year, bbox, area_tag)
     layers = {"First edition": first, "Second edition": second}
@@ -365,6 +377,8 @@ def compare_year(year, bbox, area_tag, reference, args):
     )
     print(f"Second edition median field score is {fmt(second['score'].median(), 1)} out of 100.")
     print("Both maps include all predictions without thresholding.")
+
+    # 2. Footprint overlap ------------------------------------------------------------------
     summary, parts, unmatched = compare_footprints(first, second, bbox)
     print("\nFields with area in the box, grouped by how many fields they overlap in the other map")
     print(
@@ -380,6 +394,8 @@ def compare_year(year, bbox, area_tag, reference, args):
         f"Shared footprint covers {summary['both_ha']:.1f} ha. "
         f"Intersection over union is {fmt(summary['footprint_iou'])}."
     )
+
+    # 3. Field probabilities ----------------------------------------------------------------
     if args.probabilities:
         summary["first_unmatched_probability"] = explain_disagreement(unmatched, year)
     (OUTPUT_DIR / f"footprints_{tag}.json").write_text(
@@ -394,6 +410,7 @@ def compare_year(year, bbox, area_tag, reference, args):
         disagreement=parts,
     )
 
+    # 4. Evaluation against the reference ----------------------------------------------------
     if reference is not None and not reference.empty:
         audit_reference(layers, reference, bbox, args.bootstrap, tag)
         # Use the audit selection for all three layers of the interactive reference map.
@@ -408,7 +425,6 @@ def compare_year(year, bbox, area_tag, reference, args):
 
 
 def main():
-    """Compare the requested years against the same reference and optionally plot history."""
     args = parse_args()
     if "ipykernel" not in sys.modules:
         # The script saves PNGs and needs no desktop display or Tk installation.

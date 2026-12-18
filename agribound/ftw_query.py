@@ -137,7 +137,7 @@ def query_ftw(
         Optional prediction-year filter, applied to ``determination:datetime``
         (``by-admin-conf`` layout), else to a ``year`` column, else to a
         ``time`` column. The ``by-admin-conf`` layout publishes 2024 and 2025
-        only. Other years log a WARNING (and return no rows) when that layout
+        only; other years log a WARNING (and return no rows) when that layout
         is queried, by default or through a *source_url* under its prefix
         (including the ``https://data.source.coop/ftw/global-data/`` alias).
         The second edition covers 2017-2025. Omitting *year* queries all
@@ -163,8 +163,10 @@ def query_ftw(
         Optional output format override.
     source_url : str or None
         PyArrow backend: GeoParquet file, directory, S3 prefix or glob (default:
-        the published source for *edition*). An explicit source bypasses
-        the second-edition vector index. Manifest backend: base URL used
+        the prefix of *layout* for edition 1 or the vector index for edition 2).
+        An explicit source bypasses the second-edition vector index.
+        ``https://data.source.coop/ftw/global-data/`` URLs are mapped to the
+        raw S3 prefix. Manifest backend: base URL used
         to resolve relative tile paths in a manifest, or a URL/path to a
         manifest when ``manifest_path`` is not provided. HTTP/HTTPS candidate
         tiles are downloaded to ``cache_dir`` before reading.

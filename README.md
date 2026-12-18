@@ -401,31 +401,33 @@ local endpoint such as Ollama or vLLM (not tested with agribound). The
 
 ## Query Published FTW Polygons
 
-`query_ftw` retrieves published Fields of The World predictions for an area
-of interest without running inference. Set `edition=2` for the
-[second edition](https://source.coop/ftw/global-data-2e) covering 2017–2025.
-Use `min_score` to filter by the mean field probability within each polygon
-on a 0–100 scale. Omit `year` to query all years in the selected edition.
+`query_ftw` retrieves the already-published Fields of The World polygons for
+an area of interest (it does not run inference; the polygons are model
+predictions, not ground truth). The default layout (`by-admin-conf`) holds
+2024 and 2025 with a `confidence` column, which is null for all of New Mexico
+and 99.7 % of New South Wales in the published files, so `min_confidence`
+cannot select reliable polygons there.
 
 ```python
 import agribound as ab
 
 ftw = ab.query_ftw(
     study_area="bbox:-106.80,34.60,-106.75,34.65",
-    edition=2,
-    year=2020,
+    year=2024,
     clip=True,
-    output_path="ftw_2020.parquet",
+    output_path="ftw_2024.parquet",
 )
 ```
 
 ```bash
+agribound query-ftw --study-area "bbox:-106.80,34.60,-106.75,34.65" --year 2024 -o ftw_2024.parquet
 agribound query-ftw --study-area "bbox:-106.80,34.60,-106.75,34.65" --edition 2 --year 2020 -o ftw_2020.parquet
 ```
 
-The default first edition (`by-admin-conf`) holds 2024 and 2025 predictions.
-Its `confidence` describes reliability in a 500 m cell and can be missing
-across whole regions. Use `min_confidence` only for that edition.
+For the [second edition](https://source.coop/ftw/global-data-2e) (2017–2025),
+pass `edition=2` (CLI `--edition 2`). The optional `min_score` filter
+(`--min-score`) uses the mean field probability inside each polygon (0-100).
+Omit `year` for all years in the selected edition.
 
 With `clip=True` (the default), polygons that cross the AOI boundary are
 clipped, their `metrics:area` and `metrics:perimeter` are recomputed from the

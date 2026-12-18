@@ -1,14 +1,36 @@
 # Query Published FTW Polygons
 
-`agribound.query_ftw` retrieves published Fields of The World (FTW) predictions
-for an area of interest. Both editions are available from Source Cooperative
-under CC BY 4.0. You can query them without model weights, a GPU or an Earth
-Engine account. To run inference yourself, use the `ftw` engine.
+`agribound.query_ftw` retrieves the published Fields of The World (FTW) Global
+prediction polygons (by default, PRUE predictions on Source Cooperative,
+`source.coop/ftw/global-data`, CC-BY-4.0) for an area of interest. It is a
+data-access helper: it does **not** run FTW inference, host FTW data, or turn
+FTW predictions into a ground-truth product. To run an FTW model yourself, use
+the `ftw` engine.
 
 | Edition | Published years | Filter |
 |---|---|---|
 | [First](https://source.coop/ftw/global-data) (default) | 2024–2025 in the default layout | `min_confidence` for 500 m cell reliability |
 | [Second](https://source.coop/ftw/global-data-2e) | 2017–2025 | `min_score` for mean field probability inside each polygon |
+
+```python
+import agribound as ab
+
+ftw = ab.query_ftw(
+    study_area="bbox:-106.80,34.60,-106.75,34.65",  # also a vector file, WKT, bbox tuple, geometry
+    year=2024,
+    clip=True,
+    output_path="ftw_nm_2024.parquet",
+)
+```
+
+```bash
+agribound query-ftw --study-area "bbox:-106.80,34.60,-106.75,34.65" --year 2024 \
+    --clip -o ftw_nm_2024.parquet
+```
+
+That query returned 335 polygons from the `US_NM` partition in about 20-30 s
+in tests on 2026-09-26/27 (network-dependent). Keep AOIs small unless you
+expect a large result; `max_features` limits the rows for previews.
 
 ## Second edition
 
@@ -31,7 +53,7 @@ agribound query-ftw --study-area "bbox:-106.80,34.60,-106.75,34.65" \
     --edition 2 --year 2020 -o belen_2020.parquet
 ```
 
-AgriBound reads the [published vector index](https://source.coop/ftw/global-data-2e/vector)
+Agribound reads the [published vector index](https://source.coop/ftw/global-data-2e/vector)
 and checks each zone file's actual bounds against the study area. This includes
 fields extending into the area from neighbouring UTM zones. PyArrow then
 filters the matching files by polygon bounding box. The coordinates are WGS 84
@@ -39,8 +61,8 @@ longitude and latitude. The query record lists the index and selected file paths
 An explicit `source_url` or a local tile store bypasses index discovery.
 
 The `score` is the mean field probability inside the original polygon, scaled
-to 0–100. It stays unchanged after clipping. A score of 80 does not imply an
-80% chance that a boundary is correct. By default all scores are kept.
+to 0-100. It stays unchanged after clipping. A score of 80 does not imply an
+80 % chance that a boundary is correct. By default all scores are kept.
 For example, `min_score=20` (CLI `--min-score 20`) keeps scores of 20 and
 above. First-edition confidence thresholds have a different meaning and do
 not apply. Edition 2 rejects `min_confidence`, `keep_null_confidence=False`
@@ -71,7 +93,7 @@ area counts. Small overlaps can come from shifts in the boundaries.
 For first-edition fields with no overlap, the example samples the second
 edition's [field probability raster](https://source.coop/ftw/global-data-2e/raster)
 at pixel centres inside each whole field. It reports how many average below
-the publisher's 10% extraction threshold. FTW applies the threshold to new
+the publisher's 10 % extraction threshold. FTW applies the threshold to new
 candidates. Sampling old outlines cannot establish why a particular field was
 excluded. Fields without a complete tile or a pixel centre are reported
 separately. Set `CHECK_PROBABILITIES = False` or pass `--no-probabilities`
@@ -81,30 +103,9 @@ Footprint intersection over union measures spatial agreement. To check
 accuracy, pass `--reference PATH` to audit both editions against the same
 reference boundaries. Check the reference dates and coverage before
 interpreting precision and recall.
+
 Set `SHOW_HISTORY = True` in the notebook or pass `--history` to the script
 to compare second-edition predictions for 2018, 2020 and 2025.
-
-## First edition
-
-```python
-import agribound as ab
-
-ftw = ab.query_ftw(
-    study_area="bbox:-106.80,34.60,-106.75,34.65",  # also a vector file, WKT, bbox tuple, geometry
-    year=2024,
-    clip=True,
-    output_path="ftw_nm_2024.parquet",
-)
-```
-
-```bash
-agribound query-ftw --study-area "bbox:-106.80,34.60,-106.75,34.65" --year 2024 \
-    --clip -o ftw_nm_2024.parquet
-```
-
-That query returned 335 polygons from the `US_NM` partition in about 20-30 s
-in tests on 2026-09-26/27 (network-dependent). Keep AOIs small unless you
-expect a large result; `max_features` limits the rows for previews.
 
 ## Clipping
 
@@ -152,7 +153,9 @@ holds:
 The same query information is in `gdf.attrs["ftw_query"]`, and the path of
 the record in `gdf.attrs["provenance_path"]`.
 
-## First-edition layouts
+## Layouts
+
+The following layouts apply to the first edition (the default).
 
 | `layout` | Prefix | Content |
 |---|---|---|
@@ -170,7 +173,7 @@ GeoParquet `geo` metadata bbox is wrong for 396 of the 598 published files
 remote sources the boxes are cached in a small JSON index under
 `$XDG_CACHE_HOME/agribound/ftw` (or `~/.cache/agribound/ftw`).
 
-## First-edition confidence
+## Confidence
 
 `confidence` is on a 0-100 scale: the 500 m PRUE confidence raster sampled at
 each field's point-on-surface and rescaled. The dataset README recommends

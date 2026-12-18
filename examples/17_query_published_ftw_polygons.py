@@ -1,5 +1,5 @@
 """
-17 — Query and compare both FTW polygon editions offline
+17 — Query Published FTW Polygons (offline demo with a local tile store)
 
 ``agribound.query_ftw`` reads already-published Fields of The World (FTW)
 prediction polygons for a study area; it does not run FTW inference, and the
@@ -11,22 +11,26 @@ and queries it with the ``manifest`` backend (clipped, unclipped and an empty
 AOI). The synthetic tiles use the legacy ``raw`` layout columns (``label``,
 ``time``).
 
-Then compare two synthetic 2024 layers for the same small area. The second
-layer splits one field in two. Toggle the map layers to see how the field
-count can change while the footprint stays the same. The filter examples
-illustrate two different measurements on a 0–100 scale.
+A second pair of synthetic tiles illustrates the two editions for 2024.
+One field splits in two, so the counts differ but the footprint is the same.
+Compare the unfiltered layers on the map, then try ``min_confidence`` and
+``min_score`` separately. Only the basemap needs a network connection.
 
-    Edition 1 (2024–2025) uses confidence from a 500 m reliability grid.
-    A missing value indicates missing grid data and is kept by default.
-    Edition 2 (2017–2025) uses the mean field probability inside each
-    original polygon. Choose a score threshold separately.
+Live data: without ``manifest_path``/``tile_dir``, ``query_ftw`` reads the
+public Source Cooperative GeoParquet with PyArrow. The default layout
+``"by-admin-conf"`` (``alpha/results-by-admin-conf``, partitioned by country
+and subdivision) holds 2024 and 2025 predictions with a ``confidence`` column
+(0-100); the dataset README recommends ``min_confidence=69``. Null confidence
+means the confidence raster has no data at the field, not a low score, and
+it is common: on 2026-09-27 it was null for all rows of the New Mexico
+partition and 99.7 % of New South Wales.
 
-The data and scores here are invented for teaching. Example 21 compares
-the public releases and optionally evaluates them against reference fields.
-Only the basemap imagery needs an internet connection to display.
+The second edition (``edition=2``, 2017-2025) reports mean field probability
+inside each polygon (``score``, 0-100). Example 21 compares the published
+layers and optionally evaluates both against reference boundaries.
 
 Prerequisites:
-    Install agribound from this checkout.
+    pip install -e .
     Run from the repository root: python examples/17_query_published_ftw_polygons.py
 """
 
@@ -213,6 +217,17 @@ def main() -> None:
             "empty_count": int(len(empty)),
         }
         print(json.dumps(summary, indent=2))
+
+    # Live public FTW polygons (network; ~20-30 s for a small AOI). Uncomment:
+    #
+    # live = ab.query_ftw(
+    #     study_area=[-106.80, 34.60, -106.75, 34.65],  # near Belen, New Mexico
+    #     year=2024,
+    #     min_confidence=69,  # recommended by the dataset README
+    #     keep_null_confidence=True,  # the US_NM partition has no confidence values
+    #     output_path=OUTPUT_DIR / "ftw_live_aoi.parquet",
+    # )
+    # print(live.attrs["ftw_query"])
 
     web_map = ab.show_boundaries(clipped, output_html=str(OUTPUT_DIR / "map_ftw_demo_clipped.html"))
     show_in_notebook(web_map)
