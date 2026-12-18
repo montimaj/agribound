@@ -401,27 +401,31 @@ local endpoint such as Ollama or vLLM (not tested with agribound). The
 
 ## Query Published FTW Polygons
 
-`query_ftw` retrieves the already-published Fields of The World polygons for
-an area of interest (it does not run inference; the polygons are model
-predictions, not ground truth). The default layout (`by-admin-conf`) holds
-2024 and 2025 with a `confidence` column, which is null for all of New Mexico
-and 99.7 % of New South Wales in the published files, so `min_confidence`
-cannot select reliable polygons there.
+`query_ftw` retrieves published Fields of The World predictions for an area
+of interest without running inference. Set `edition=2` for the
+[second edition](https://source.coop/ftw/global-data-2e) covering 2017–2025.
+Use `min_score` to filter by the mean field probability within each polygon
+on a 0–100 scale. Omit `year` to query all years in the selected edition.
 
 ```python
 import agribound as ab
 
 ftw = ab.query_ftw(
     study_area="bbox:-106.80,34.60,-106.75,34.65",
-    year=2024,
+    edition=2,
+    year=2020,
     clip=True,
-    output_path="ftw_2024.parquet",
+    output_path="ftw_2020.parquet",
 )
 ```
 
 ```bash
-agribound query-ftw --study-area "bbox:-106.80,34.60,-106.75,34.65" --year 2024 -o ftw_2024.parquet
+agribound query-ftw --study-area "bbox:-106.80,34.60,-106.75,34.65" --edition 2 --year 2020 -o ftw_2020.parquet
 ```
+
+The default first edition (`by-admin-conf`) holds 2024 and 2025 predictions.
+Its `confidence` describes reliability in a 500 m cell and can be missing
+across whole regions. Use `min_confidence` only for that edition.
 
 With `clip=True` (the default), polygons that cross the AOI boundary are
 clipped, their `metrics:area` and `metrics:perimeter` are recomputed from the
@@ -463,7 +467,7 @@ agribound/
 │   ├── gallery_0.1x/           #   archived 0.1.x screenshots
 │   └── agribound_workflow_1.0.*  # workflow diagram (tools/make_workflow_diagram.py)
 ├── docs/                       # MkDocs documentation (user guide, API reference, gallery, blog)
-├── examples/                   # Example scripts 01-23, notebooks/ (generated from the scripts), hpc/, regions/
+├── examples/                   # Example scripts 01-24, notebooks/ (generated from the scripts), hpc/, regions/
 ├── paper/                      # Manuscript materials (not included in the PyPI distribution)
 ├── tests/                      # Pytest suite (unit/, integration/)
 ├── tools/                      # Maintainer scripts: make_gallery.py, make_gallery_pampas_0.1x.py, make_workflow_diagram.py, sync_notebooks.py
@@ -510,6 +514,7 @@ Example scripts and notebooks are in [`examples/`](https://github.com/montimaj/a
 | [21_published_ftw_audit.py](https://github.com/montimaj/agribound/blob/main/examples/21_published_ftw_audit.py) | [notebook](https://github.com/montimaj/agribound/blob/main/examples/notebooks/21_published_ftw_audit.ipynb) | Published FTW polygons evaluated against NMOSE |
 | [22_global_south_spot_pan.py](https://github.com/montimaj/agribound/blob/main/examples/22_global_south_spot_pan.py) | [notebook](https://github.com/montimaj/agribound/blob/main/examples/notebooks/22_global_south_spot_pan.ipynb) | Delineate-Anything v2 on SPOT 6/7 panchromatic (1.5 m, restricted) in six farming landscapes of the Global South |
 | [23_tree_crops.py](https://github.com/montimaj/agribound/blob/main/examples/23_tree_crops.py) | [notebook](https://github.com/montimaj/agribound/blob/main/examples/notebooks/23_tree_crops.ipynb) | Tree crops (an oil palm estate, oil palm smallholders, almond and pistachio orchards, olive groves) against RSPO, DWR / Land IQ and SIGPAC reference boundaries: Delineate-Anything v2 (released and fine-tuned), DINOv3 (fine-tuned), SAM 2, FTW and embeddings on SPOT-Pan, NAIP, Landsat PAN and Sentinel-2, and the crop filter with and without `lulc_tree_crops` |
+| [24_ftw_second_edition.py](https://github.com/montimaj/agribound/blob/main/examples/24_ftw_second_edition.py) | [notebook](https://github.com/montimaj/agribound/blob/main/examples/notebooks/24_ftw_second_edition.ipynb) | Compare second-edition FTW polygons near Belen, New Mexico in 2018, 2020 and 2025 |
 
 ## Google Earth Engine Authentication
 

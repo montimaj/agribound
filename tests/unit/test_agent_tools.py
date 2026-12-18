@@ -537,6 +537,19 @@ def test_query_published_ftw_forwards_arguments_and_counts_years(ctx, fake_query
     assert not any("field-year" in n for n in single["notes"])
 
 
+def test_published_ftw_editions_and_scores_use_distinct_outputs(ctx, fake_query_ftw):
+    fake, calls = fake_query_ftw
+    ctx.allow_network = True
+    fake.years = [2025]
+    reg = ToolRegistry(ctx)
+    for options in ({}, {"edition": 2}, {"edition": 2, "min_score": 30}):
+        _call(reg, "query_published_ftw", {"year": 2025, **options})
+    assert len({call["output_path"] for call in calls}) == 3
+    assert calls[2]["edition"] == 2 and calls[2]["min_score"] == 30
+    _call(reg, "estimate_resolvability", {"use_published_ftw": True, "edition": 2, "year": 2025})
+    assert calls[3]["edition"] == 2 and calls[3]["clip"] is False
+
+
 def test_resolvability_from_published_ftw_uses_one_year(ctx, fake_query_ftw):
     fake, calls = fake_query_ftw
     ctx.allow_network = True

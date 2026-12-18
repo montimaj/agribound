@@ -1,9 +1,9 @@
 """
 Query the published Fields of The World (FTW) Global prediction polygons.
 
-Data-access helpers for already-published FTW polygons (PRUE model
-predictions on Source Cooperative, CC-BY-4.0; see :mod:`agribound.ftw_arrow`
-for the layouts and the ``confidence`` column). The module does not run FTW
+Data-access helpers for both editions of FTW predictions on Source
+Cooperative (CC-BY-4.0). See :mod:`agribound.ftw_arrow` for the layouts,
+first-edition confidence and second-edition scores. The module does not run FTW
 inference, host FTW data, or treat FTW predictions as ground truth.
 
 Two backends:
@@ -39,10 +39,12 @@ from agribound.ftw_arrow import (
     DEFAULT_FTW_LAYOUT,
     FTW_VECTOR_LAYOUTS,
     PUBLISHED_YEARS,
+    SECOND_EDITION_COLUMNS,
     _filter_year,
     _normalize_source_coop_path,
     query_ftw_arrow,
     row_years,
+    validate_edition_options,
     validate_min_confidence,
 )
 from agribound.io.vector import read_vector, write_vector
@@ -118,6 +120,9 @@ def query_ftw(
     keep_null_confidence: bool = True,
     layout: str = DEFAULT_FTW_LAYOUT,
     provenance: bool = True,
+    *,
+    edition: int = 1,
+    min_score: float | None = None,
 ) -> gpd.GeoDataFrame:
     """Query published FTW polygons for a study area.
 
@@ -132,9 +137,11 @@ def query_ftw(
         Optional prediction-year filter, applied to ``determination:datetime``
         (``by-admin-conf`` layout), else to a ``year`` column, else to a
         ``time`` column. The ``by-admin-conf`` layout publishes 2024 and 2025
-        only; other years log a WARNING (and return no rows) when that layout
+        only. Other years log a WARNING (and return no rows) when that layout
         is queried, by default or through a *source_url* under its prefix
         (including the ``https://data.source.coop/ftw/global-data/`` alias).
+        The second edition covers 2017-2025. Omitting *year* queries all
+        available years in the selected edition.
     label : str or None
         Optional label filter. Defaults to ``"field"``. If the tile lacks a
         ``label`` column (the ``by-admin-conf`` layout holds fields only), no
@@ -156,8 +163,8 @@ def query_ftw(
         Optional output format override.
     source_url : str or None
         PyArrow backend: GeoParquet file, directory, S3 prefix or glob (default:
-        the prefix of *layout*; ``https://data.source.coop/ftw/global-data/``
-        URLs are mapped to the raw S3 prefix). Manifest backend: base URL used
+        the published source for *edition*). An explicit source bypasses
+        the second-edition vector index. Manifest backend: base URL used
         to resolve relative tile paths in a manifest, or a URL/path to a
         manifest when ``manifest_path`` is not provided. HTTP/HTTPS candidate
         tiles are downloaded to ``cache_dir`` before reading.
@@ -215,7 +222,7 @@ def query_ftw(
         almost nothing unless null values are dropped. A WARNING is logged
         when *min_confidence* is set and null-confidence polygons are kept.
     layout : str
-        Published layout used when *source_url* is None: ``"by-admin-conf"``
+        First-edition layout used when *source_url* is None: ``"by-admin-conf"``
         (default; ``alpha/results-by-admin-conf``, partitioned by country and
         subdivision; only the partitions whose bounding box intersects the
         AOI are read) or ``"raw"`` (legacy ``alpha/results`` with
@@ -226,6 +233,14 @@ def query_ftw(
         source, the counts of duplicates dropped, clipped and returned
         polygons, and the package versions (see
         :func:`query_provenance_record`).
+    edition : int
+        Published FTW edition. The default (1) preserves first-edition queries.
+        Set to 2 to select GeoParquet files from the public year and zone index.
+    min_score : float or None
+        For edition 2, keep polygons with a published ``score`` at least this
+        high (0-100). The score is the mean field probability inside the
+        original polygon. Clipping preserves it. The first-edition confidence
+        options cannot be combined with edition 2.
 
     Returns
     -------
@@ -244,8 +259,7 @@ def query_ftw(
     polygons. It does not run FTW inference and should not be used to treat FTW
     predictions as ground truth.
     """
-    if layout not in FTW_VECTOR_LAYOUTS:
-        raise ValueError(f"Unknown FTW layout {layout!r}. Choose from {tuple(FTW_VECTOR_LAYOUTS)}")
+    validate_edition_options(edition, layout, year, min_score, min_confidence, keep_null_confidence)
     parameters = {
         "study_area": _describe_study_area(study_area),
         "year": year,
@@ -256,7 +270,9 @@ def query_ftw(
         "manifest_path": None if manifest_path is None else str(manifest_path),
         "tile_dir": None if tile_dir is None else str(tile_dir),
         "source_backend": source_backend,
-        "layout": layout,
+        "edition": edition,
+        "layout": layout if edition == 1 else None,
+        "min_score": min_score,
         "min_confidence": min_confidence,
         "keep_null_confidence": keep_null_confidence,
         "max_features": max_features,
@@ -266,6 +282,7 @@ def query_ftw(
     }
 
     def finish(result: gpd.GeoDataFrame, info: dict[str, Any]) -> gpd.GeoDataFrame:
+        info.update(edition=edition, min_score=min_score)
         out = _finalize_result(result, requested_columns, output_path, output_format, dst_crs)
         info["n_returned"] = len(out)
         if clip and "agribound:clipped" in result.columns:
@@ -279,13 +296,14 @@ def query_ftw(
         return out
 
     requested_columns = _normalize_columns(columns)
+    empty_defaults = SECOND_EDITION_COLUMNS if edition == 2 else None
     aoi = _coerce_study_area(study_area)
     aoi = _ensure_crs(aoi, "EPSG:4326")
     aoi_4326 = aoi.to_crs("EPSG:4326")
     aoi_geom = _union_geometry(aoi_4326)
 
     if aoi_geom is None or aoi_geom.is_empty:
-        result = _empty_ftw_gdf(requested_columns, crs="EPSG:4326")
+        result = _empty_ftw_gdf(requested_columns, default_columns=empty_defaults)
         return finish(result, {"backend": None, "note": "empty study area"})
 
     backend = _resolve_source_backend(
@@ -295,7 +313,7 @@ def query_ftw(
         tile_dir=tile_dir,
     )
     if backend == "pyarrow":
-        if year is not None and _targets_by_admin_conf(source_url, layout):
+        if edition == 1 and year is not None and _targets_by_admin_conf(source_url, layout):
             _warn_unpublished_year(year)
         result = query_ftw_arrow(
             study_area_bounds=tuple(aoi_4326.total_bounds),
@@ -308,11 +326,15 @@ def query_ftw(
             keep_null_confidence=keep_null_confidence,
             layout=layout,
             index_cache_dir=cache_dir,
+            edition=edition,
+            min_score=min_score,
         )
         query_info = {"backend": "pyarrow", **dict(result.attrs.get("ftw_query") or {})}
         result = _ensure_crs(result, "EPSG:4326")
         if result.empty and len(result.columns) <= 1:
-            defaults = _BY_ADMIN_EMPTY_COLUMNS if layout == "by-admin-conf" else None
+            defaults = empty_defaults or (
+                _BY_ADMIN_EMPTY_COLUMNS if layout == "by-admin-conf" else None
+            )
             result = _empty_ftw_gdf(requested_columns, crs="EPSG:4326", default_columns=defaults)
         if deduplicate and not result.empty:
             n_before = len(result)
@@ -320,6 +342,9 @@ def query_ftw(
             query_info["n_duplicates_dropped"] = n_before - len(result)
         if clip and not result.empty:
             result = _clip_to_aoi(result, aoi_4326)
+        elif edition == 2 and not result.empty:
+            # The Arrow filter tests bounding boxes, including for non-rectangular AOIs.
+            result = result.loc[result.geometry.intersects(aoi_geom)].copy()
         _report_null_confidence(
             result, query_info.get("min_confidence"), keep_null_confidence, query_info
         )
@@ -343,7 +368,7 @@ def query_ftw(
     }
 
     if candidates.empty:
-        result = _empty_ftw_gdf(requested_columns, crs="EPSG:4326")
+        result = _empty_ftw_gdf(requested_columns, default_columns=empty_defaults)
         return finish(result, manifest_info)
 
     parts: list[gpd.GeoDataFrame] = []
@@ -368,6 +393,11 @@ def query_ftw(
 
         tile = _prepare_tile(tile, aoi_4326, label=label, year=year)
         tile = _filter_confidence(tile, min_confidence, keep_null_confidence)
+        if min_score is not None:
+            if "score" not in tile.columns:
+                raise ValueError("min_score was given, but the FTW tiles have no 'score' column.")
+            scores = pd.to_numeric(tile["score"], errors="coerce")
+            tile = tile.loc[scores.ge(float(min_score)).fillna(False)].copy()
         if tile.empty:
             continue
 
@@ -384,7 +414,7 @@ def query_ftw(
         )
         result = _ensure_crs(result, "EPSG:4326")
     else:
-        result = _empty_ftw_gdf(requested_columns, crs="EPSG:4326")
+        result = _empty_ftw_gdf(requested_columns, default_columns=empty_defaults)
 
     manifest_info["n_tiles_read"] = len(parts)
     if deduplicate and not result.empty:
@@ -633,6 +663,8 @@ def _looks_like_parquet_dataset(source_url: str) -> bool:
         or value.endswith(".parquet")
         or value.endswith(".geoparquet")
         or "/results" in value.rstrip("/")
+        # A Windows drive letter alone looks like a scheme to urlparse.
+        or ("://" not in value and Path(source_url).is_dir())
     )
 
 
@@ -907,6 +939,7 @@ def _tile_read_columns(path: str | Path, requested_columns: list[str] | None) ->
         "id",
         "determination:datetime",
         "confidence",
+        "score",
         "label",
         "time",
         "year",

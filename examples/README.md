@@ -1,7 +1,7 @@
 # Agribound Examples
 
 Example scripts (`NN_*.py`) and notebook copies (`notebooks/NN_*.ipynb`, same
-code) for agribound 1.0.1, plus the HPC scripts in [`hpc/`](hpc/) and the
+code) for this checkout, plus the HPC scripts in [`hpc/`](hpc/) and the
 region definitions in [`regions/`](regions/). Each script's docstring states
 its data, assumptions, caveats and prerequisites; read it before running.
 
@@ -30,13 +30,14 @@ its data, assumptions, caveats and prerequisites; read it before running.
     `$GOOGLE_APPLICATION_CREDENTIALS`; see
     [GEE setup](../docs/user-guide/gee-setup.md)). No script or region file
     names a project: use your own. The LULC crop filter (on
-    by default) also needs Earth Engine. Examples 10, 16 and 17 need no
+    by default) also needs Earth Engine. Examples 10, 16, 17 and 24 need no
     Earth Engine; examples 05 (with `--google-backend source_coop`), 20 (with
     `--predicted`) and 21 do not need it either.
 
 3. Run from the repository root, for example
    `python examples/04_france_beauce_sentinel2.py`. Outputs go to
-   `outputs/<example>/`. An existing output made with the same settings is
+   `outputs/<example>/`. Example 24 queries Source Cooperative and rewrites
+   its results on each run. For delineation, an existing output made with the same settings is
    loaded instead of recomputed; one made with other settings, from a changed
    study-area file, or by a release whose results for those settings differ
    (1.0.0 outputs of the embedding engine or of SAM refinement, and outputs
@@ -81,6 +82,7 @@ guard (ftw-tools' data-loader workers use the `spawn` start method).
 | 21 | [21_published_ftw_audit.py](21_published_ftw_audit.py) | Belen, New Mexico, USA | published FTW polygons | - | `query_ftw` (confidence coverage) and evaluation against NMOSE |
 | 22 | [22_global_south_spot_pan.py](22_global_south_spot_pan.py) | India, China, Argentina, Kenya, Egypt, Brazil | SPOT 6/7 panchromatic (restricted) | Delineate-Anything | Six study areas at 1.5 m (3 km squares; 6 km for the centre pivots), from smallholder paddies to centre pivots; crop filter as a separate step |
 | 23 | [23_tree_crops.py](23_tree_crops.py) | Ghana, Papua New Guinea, California (USA), Spain | SPOT 6/7 panchromatic (restricted), NAIP, Landsat 8/9 panchromatic, Sentinel-2, Google and TESSERA embeddings | Delineate-Anything (released and fine-tuned), DINOv3 (fine-tuned), SAM 2, FTW, embedding | Tree crops (oil palm estate and smallholders, almond and pistachio orchards, olive groves) evaluated against RSPO, DWR / Land IQ and SIGPAC references; Delineate-Anything and DINOv3 fine-tuned on the same labels near each site; the default crop filter and `lulc_tree_crops` as a separate step |
+| 24 | [24_ftw_second_edition.py](24_ftw_second_edition.py) | Belen, New Mexico, USA | FTW second edition | - | Query and map predicted boundaries and scores for 2018, 2020 and 2025 |
 
 Estimated runtimes are given in each docstring; most were not measured
 for 1.0 (the docstrings say which were).
@@ -112,6 +114,7 @@ for 1.0 (the docstrings say which were).
 | 21 | [21_published_ftw_audit.ipynb](notebooks/21_published_ftw_audit.ipynb) |
 | 22 | [22_global_south_spot_pan.ipynb](notebooks/22_global_south_spot_pan.ipynb) |
 | 23 | [23_tree_crops.ipynb](notebooks/23_tree_crops.ipynb) |
+| 24 | [24_ftw_second_edition.ipynb](notebooks/24_ftw_second_edition.ipynb) |
 
 ## HPC and regions
 

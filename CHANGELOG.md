@@ -20,6 +20,12 @@ All notable changes to agribound will be documented in this file.
 
 ### Added
 
+- `query_ftw(edition=2)` and `agribound query-ftw --edition 2` read published
+  Fields of The World polygons for 2017–2025 by year and area. The optional
+  `min_score` filter uses the mean field probability inside each polygon.
+  First-edition queries remain the default. The agent can use either edition
+  for polygon queries and field-size estimates. Example 24 compares three
+  years near Belen, New Mexico.
 - Example 23 (`examples/23_tree_crops.py`): how agribound does on tree crops,
   in four study areas with reference boundaries: the Twifo Oil Palm
   Plantations estate in Ghana and Higaturu oil palm smallholders in Papua New
