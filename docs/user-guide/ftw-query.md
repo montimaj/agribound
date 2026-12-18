@@ -52,8 +52,22 @@ so the same geometry can appear in multiple years. Group by
 The `id` column identifies a polygon within its year only. Imagery gaps in
 2017–2019 and differences in processing, especially in 2017, can affect
 counts and coverage. An empty result alone cannot establish the absence
-of fields. [Example 24](https://github.com/montimaj/agribound/blob/main/examples/notebooks/24_ftw_second_edition.ipynb)
-maps three years side by side.
+of fields.
+
+## Compare editions
+
+[Example 17](https://github.com/montimaj/agribound/blob/main/examples/notebooks/17_query_published_ftw_polygons.ipynb)
+uses synthetic GeoParquet files to show how a field split changes the polygon
+count without changing the mapped area. It also demonstrates each edition's
+filter offline.
+
+[Example 21](https://github.com/montimaj/agribound/blob/main/examples/notebooks/21_published_ftw_audit.ipynb)
+queries the same area in 2024 or 2025 from both releases. It maps the unfiltered
+predictions side by side and measures the hectares covered by each and by both.
+The footprint intersection over union measures spatial agreement. A reference
+layer is optional and enables a separate boundary audit for each edition.
+Set `SHOW_HISTORY = True` in the notebook or pass `--history` to the script
+to compare second-edition predictions for 2018, 2020 and 2025.
 
 ## First edition
 

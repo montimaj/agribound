@@ -1,48 +1,34 @@
 """
-21 — Audit of Published FTW Polygons against a Reference Layer (small AOI)
+21 — Compare and audit two editions of published FTW polygons
 
-Downloads the published Fields of The World (FTW) global prediction polygons
-for a small study area with ``agribound.query_ftw`` and evaluates them
-against reference boundaries, without running any model:
+Compare the same year and study area in both Fields of The World (FTW)
+editions. Choose 2024 or 2025, the two years they share. The default box
+covers part of the Rio Grande valley near Belen, New Mexico. Both queries
+keep all predictions. First-edition confidence measures reliability in
+a 500 m cell. Second-edition score measures mean field probability inside
+a polygon. A threshold on one cannot be transferred to the other.
 
-    1. ``query_ftw`` with the default layout ``"by-admin-conf"`` (Source
-       Cooperative ``alpha/results-by-admin-conf``: 2024 and 2025
-       predictions partitioned by country and subdivision, with a
-       ``confidence`` column on a 0-100 scale), ``min_confidence=69`` (the
-       dataset README's recommendation) and ``keep_null_confidence=True``.
-    2. A report of how many polygons have a confidence value at all. A null
-       confidence means the 500 m confidence raster has no data at the field,
-       not a low score. On 2026-09-27 the confidence was null for every row
-       of the New Mexico partition (US_NM), so in this default AOI
-       ``min_confidence`` filters nothing while null values are kept, and
-       dropping them (``keep_null_confidence=False``) would leave no polygons.
-    3. ``agribound.evaluate`` (one-to-one IoU matching, size classes,
-       bootstrap intervals, 10 m boundary tolerance) against the NMOSE WUCB
-       polygons, with both layers restricted to the box by the same rule
-       (representative point inside the box).
+The maps and area summary use the part of each field inside the box.
+Footprint overlap measures agreement in mapped area. It cannot tell you
+whether one edition drew better boundaries or split fields correctly.
+For a second-edition time series set SHOW_HISTORY = True or use --history.
+Each year's IDs are independent. Imagery gaps, particularly in the early
+years, and changes in processing can affect the comparison.
 
-Default AOI: 106.80-106.75 W, 34.60-34.65 N near Belen (Valencia County, New
-Mexico), in the Middle Rio Grande Conservancy District. Vintage mismatch:
-the FTW polygons are predictions for 2024 (``--year 2025`` for 2025), while
-the registry is older: most filled ``Source`` values cite 2011-2016 NAIP
-and/or CDL imagery (387 of the 15,075 filled values over the whole registry
-cite only an OSE shapefile or "CW", without an imagery year); it is empty
-for every polygon of the default AOI (the script prints it). Fields that
-changed in between count as errors, so the scores measure agreement with an
-older registry, not only FTW's error. NMOSE may not include every field in
-the box (``count_fp_unassigned`` = FTW polygons overlapping no reference
-polygon).
+If a reference layer is available, evaluate both editions with the same
+one-to-one matching, size classes, bootstrap intervals and 10 m boundary
+tolerance. The audit keeps whole polygons whose representative points lie
+inside the box. The default NMOSE registry is older than the predictions.
+Many populated Source values cite 2011–2016 imagery and the default area
+has missing dates. Land-use changes and incomplete reference coverage can
+affect all metrics. The comparison runs without the shapefile.
 
-Other regions: ``--bbox minx,miny,maxx,maxy --reference PATH``. Without the
-NMOSE shapefile and without ``--reference`` the script exits with a message.
-
-Runtime: 17 s for the default AOI in a test on 2026-09-27 (network; the
-partition index is cached under ~/.cache/agribound/ftw).
-
-Prerequisites:
-    pip install agribound
-    NMOSE shapefile at "examples/NMOSE Field Boundaries/WUCB ag polys.shp"
-    Run from the repository root: python examples/21_published_ftw_audit.py
+Run from the repository root with python examples/21_published_ftw_audit.py
+after installing this checkout and matplotlib. Use --bbox=minx,miny,maxx,maxy
+and --reference PATH for another region. Network access to Source Cooperative
+is required. No model weights or Earth Engine credentials are needed.
+Fields of The World and Taylor Geospatial (CC BY 4.0)
+https://source.coop/ftw/global-data and https://source.coop/ftw/global-data-2e
 """
 
 import argparse
@@ -52,9 +38,14 @@ import os
 import sys
 from pathlib import Path
 
+import geopandas as gpd
+import matplotlib.pyplot as plt
+from shapely.geometry import box
+
 import agribound
 from agribound.evaluate import evaluate
 from agribound.ftw_arrow import RECOMMENDED_MIN_CONFIDENCE
+from agribound.visualize import show_comparison
 
 # Paths below are relative to the repository root. The notebook version of this
 # script runs from examples/notebooks/, so it changes to the repository root first.
@@ -74,13 +65,13 @@ NMOSE_SHAPEFILE = "examples/NMOSE Field Boundaries/WUCB ag polys.shp"
 OUTPUT_DIR = Path("outputs/published_ftw_audit")
 DEFAULT_BBOX = "-106.80,34.60,-106.75,34.65"  # near Belen, NM
 YEAR = 2024
+SHOW_HISTORY = False
+HISTORY_YEARS = (2018, 2020, 2025)
 BOUNDARY_TOLERANCE_M = 10.0
 
 
 def inside_bbox(gdf, bbox):
     """Rows whose representative point lies inside the EPSG:4326 *bbox*."""
-    from shapely.geometry import box
-
     points = gdf.geometry.to_crs(epsg=4326).representative_point()
     return gdf[points.within(box(*bbox)).to_numpy()].copy()
 
@@ -98,6 +89,12 @@ def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="Audit published FTW polygons.")
     parser.add_argument("--bbox", default=DEFAULT_BBOX, help="minx,miny,maxx,maxy (EPSG:4326).")
     parser.add_argument("--year", type=int, default=YEAR, choices=[2024, 2025])
+    parser.add_argument(
+        "--history",
+        action="store_true",
+        default=SHOW_HISTORY,
+        help="Also plot a second-edition time series for the same box.",
+    )
     parser.add_argument("--reference", default=NMOSE_SHAPEFILE, help="Reference polygons.")
     parser.add_argument("--bootstrap", type=int, default=200, help="Bootstrap resamples.")
     if argv is None and "ipykernel" in sys.modules:
@@ -113,84 +110,183 @@ def show_in_notebook(web_map):
         display(web_map)
 
 
-def main():
-    args = parse_args()
-    if not Path(args.reference).exists():
-        print(
-            f"Reference layer not found: {args.reference}. Pass --reference PATH (and --bbox "
-            "for another region), or place the NMOSE shapefile at the default path."
-        )
-        return
-    import geopandas as gpd
+def query_layer(edition, year, bbox, tag):
+    """Save whole fields and the query record for one edition and year."""
+    return agribound.query_ftw(
+        study_area=bbox,
+        edition=edition,
+        year=year,
+        clip=False,
+        output_path=OUTPUT_DIR / f"ftw_edition{edition}_{year}_{tag}.parquet",
+    )
 
+
+def compare_footprints(first, second, bbox):
+    """Measure mapped area inside the box, counting overlapping polygons only once."""
+    footprints = []
+    for fields in (first, second):
+        clipped = fields.geometry.make_valid().intersection(box(*bbox))
+        footprints.append(clipped.to_crs(6933).union_all())
+    a, b = footprints
+    common = a.intersection(b).area
+    total = a.union(b).area
+    return {
+        "first_polygons": len(first),
+        "second_polygons": len(second),
+        "first_ha": a.area / 10_000,
+        "second_ha": b.area / 10_000,
+        "both_ha": common / 10_000,
+        "footprint_iou": common / total if total else None,
+    }
+
+
+def plot_fields(layers, bbox, title, path, *, by_score=False):
+    """Draw the same extent in every panel, with one colour scale for the time series."""
+    from matplotlib.cm import ScalarMappable
+    from matplotlib.colors import Normalize
+
+    aoi = gpd.GeoSeries([box(*bbox)], crs=4326)
+    crs = aoi.estimate_utm_crs()
+    xmin, ymin, xmax, ymax = aoi.to_crs(crs).total_bounds
+    fig, axes = plt.subplots(
+        1, len(layers), figsize=(4.6 * len(layers), 6), layout="constrained", squeeze=False
+    )
+    scale = ScalarMappable(norm=Normalize(0, 100), cmap="viridis")
+    for i, (label, fields) in enumerate(layers.items()):
+        ax = axes[0, i]
+        if not fields.empty:
+            style = (
+                {"column": "score", "cmap": scale.cmap, "norm": scale.norm}
+                if by_score
+                else {"color": ("#efac62", "#76addb")[i]}
+            )
+            fields.to_crs(crs).plot(ax=ax, linewidth=0.45, edgecolor="#203446", **style)
+        ax.set(xlim=(xmin, xmax), ylim=(ymin, ymax), aspect="equal", xlabel="", ylabel="")
+        ax.set_title(f"{label}   ·   {len(fields)} polygons", loc="left", fontsize=11)
+        ax.set_facecolor("#f0f3f4")
+        ax.set_xticks([])
+        ax.set_yticks([])
+        if xmax - xmin > 4_000:
+            x, y = xmin + 0.035 * (xmax - xmin), ymin + 0.04 * (ymax - ymin)
+            ax.plot([x, x + 500], [y, y], color="#203446", linewidth=2)
+            ax.text(x + 250, y + 0.01 * (ymax - ymin), "500 m", ha="center", fontsize=8)
+    fig.suptitle(title, fontsize=15)
+    if by_score:
+        fig.colorbar(scale, ax=axes[0].tolist(), shrink=0.8, label="FTW field score (0–100)")
+    fig.supxlabel("Fields of The World   ·   Taylor Geospatial   ·   CC BY 4.0", fontsize=9)
+    fig.savefig(path, dpi=180)
+    if "ipykernel" in sys.modules:
+        plt.show()
+    plt.close(fig)
+
+
+def audit_reference(layers, reference, bbox, bootstrap, tag):
+    """Evaluate both sets of whole fields against the same reference selection."""
+    if "Source" in reference:
+        print("Reference sources", reference["Source"].fillna("(empty)").value_counts().to_dict())
+    results = {}
+    for edition, fields in layers.items():
+        sample = inside_bbox(fields, bbox)
+        print(
+            f"{edition} audit includes {len(sample)} predictions and {len(reference)} references."
+        )
+        results[edition] = evaluate(
+            sample,
+            reference,
+            size_bins="auto",
+            bootstrap=bootstrap,
+            boundary_tolerance_m=BOUNDARY_TOLERANCE_M,
+        )
+
+    print(f"\n{'IoU >= 0.5':<24} {'First edition':>24} {'Second edition':>24}")
+    for key in ("precision", "recall", "f1", "area_weighted_recall", "boundary_f1"):
+        cells = []
+        for metrics in results.values():
+            limits = (metrics.get("bootstrap") or {}).get("ci", {}).get(key)
+            interval = f" [{fmt(limits[0])}, {fmt(limits[1])}]" if limits else ""
+            cells.append(f"{fmt(metrics[key])}{interval}")
+        print(f"{key:<24} {cells[0]:>24} {cells[1]:>24}")
+    for key in ("count_tp", "count_fp", "count_fn", "count_fp_unassigned"):
+        print(f"{key:<24}", " ".join(f"{m[key]:>24}" for m in results.values()))
+    first, second = results.values()
+    print(f"Median reference field size is {fmt(first['median_area_ha'], 2)} ha")
+    print(f"\n{'Size class (ha)':<18} {'n':>5} {'First recall':>15} {'Second recall':>15}")
+    for name, group in first["per_size_class"].items():
+        other = second["per_size_class"][name]
+        print(f"{name:<18} {group['n']:>5} {fmt(group['recall']):>15} {fmt(other['recall']):>15}")
+    (OUTPUT_DIR / f"metrics_editions_{tag}.json").write_text(
+        json.dumps(results, indent=2, default=str), encoding="utf-8"
+    )
+
+
+def main():
+    """Compare the editions, then run the optional time series and reference audit."""
+    args = parse_args()
     bbox = tuple(float(v) for v in args.bbox.split(","))
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    tag = f"{args.year}_" + "_".join(f"{v:g}" for v in bbox)
+    area_tag = "_".join(f"{v:g}" for v in bbox)
+    tag = f"{args.year}_{area_tag}"
+    first = query_layer(1, args.year, bbox, area_tag)
+    second = query_layer(2, args.year, bbox, area_tag)
+    layers = {"First edition": first, "Second edition": second}
 
-    # 1. Published FTW polygons ----------------------------------------------------------
-    ftw = agribound.query_ftw(
-        study_area=bbox,
-        year=args.year,
-        clip=False,  # whole polygons; selected by representative point below
-        min_confidence=RECOMMENDED_MIN_CONFIDENCE,
-        keep_null_confidence=True,
-        output_path=OUTPUT_DIR / f"ftw_published_{tag}.parquet",
+    confidence = first["confidence"]
+    print(f"First-edition confidence covers {confidence.notna().sum()} of {len(first)} fields.")
+    print(
+        f"Requiring known confidence >= {RECOMMENDED_MIN_CONFIDENCE:g} would keep "
+        f"{confidence.ge(RECOMMENDED_MIN_CONFIDENCE).sum()}."
     )
-    info = ftw.attrs.get("ftw_query", {})
-    print(f"\nPublished FTW polygons ({args.year}): {len(ftw)}")
-    print(json.dumps(info, indent=1, default=str)[:2000])
+    print(f"Second edition median field score is {fmt(second['score'].median(), 1)} out of 100.")
+    print("Both maps include all predictions without thresholding.")
+    summary = compare_footprints(first, second, bbox)
+    print(f"\n{'Edition':<18} {'Polygons':>9} {'Area in box (ha)':>18}")
+    print(f"{'First':<18} {len(first):>9} {summary['first_ha']:>18.1f}")
+    print(f"{'Second':<18} {len(second):>9} {summary['second_ha']:>18.1f}")
+    print(
+        f"Shared footprint covers {summary['both_ha']:.1f} ha. "
+        f"Intersection over union is {fmt(summary['footprint_iou'])}."
+    )
+    (OUTPUT_DIR / f"footprints_{tag}.json").write_text(
+        json.dumps(summary, indent=2), encoding="utf-8"
+    )
+    location = " near Belen, New Mexico" if args.bbox == DEFAULT_BBOX else ""
+    plot_fields(
+        layers,
+        bbox,
+        f"FTW predictions{location} in {args.year}",
+        OUTPUT_DIR / f"editions_{tag}.png",
+    )
 
-    # 2. Confidence coverage ------------------------------------------------------------------
-    if "confidence" in ftw.columns:
-        has_conf = ftw["confidence"].notna()
-        n_confident = int((has_conf & (ftw["confidence"] >= RECOMMENDED_MIN_CONFIDENCE)).sum())
-        print(
-            f"\nConfidence present for {int(has_conf.sum())} of {len(ftw)} polygons; "
-            f"min_confidence={RECOMMENDED_MIN_CONFIDENCE:g} with keep_null_confidence=False "
-            f"would keep {n_confident}."
+    if args.history:
+        history = {
+            year: second if year == args.year else query_layer(2, year, bbox, area_tag)
+            for year in HISTORY_YEARS
+        }
+        plot_fields(
+            history,
+            bbox,
+            f"Second-edition predictions{location} over time",
+            OUTPUT_DIR / f"history_{area_tag}.png",
+            by_score=True,
         )
 
-    # 3. Evaluation against the reference ----------------------------------------------------
-    reference = inside_bbox(gpd.read_file(args.reference), bbox)
-    ftw_in = inside_bbox(ftw, bbox)
-    print(f"\nIn the box: {len(ftw_in)} FTW polygons, {len(reference)} reference polygons")
-    if "Source" in reference.columns:
-        sources = reference["Source"].fillna("(empty)").value_counts().to_dict()
-        print(f"  Reference 'Source' attribute: {sources}")
+    reference = None
+    if Path(args.reference).exists():
+        reference = inside_bbox(gpd.read_file(args.reference), bbox)
+    if reference is None or reference.empty:
+        print(
+            f"\nSkipping the reference audit. No reference fields available from {args.reference}."
+        )
+    else:
+        audit_reference(layers, reference, bbox, args.bootstrap, tag)
+        # Use the audit selection for all three layers of the interactive reference map.
+        layers = {label: inside_bbox(fields, bbox) for label, fields in layers.items()}
+        layers["Reference"] = reference
 
-    m = evaluate(
-        ftw_in,
-        reference,
-        size_bins="auto",
-        bootstrap=args.bootstrap,
-        boundary_tolerance_m=BOUNDARY_TOLERANCE_M,
-    )
-    ci = (m.get("bootstrap") or {}).get("ci", {})
-    print(
-        f"\n{'=' * 70}\nPublished FTW {args.year} vs reference (one-to-one, IoU >= 0.5)\n{'=' * 70}"
-    )
-    for key in ("precision", "recall", "f1", "area_weighted_recall", "boundary_f1"):
-        lo_hi = ci.get(key)
-        interval = f" [{fmt(lo_hi[0])}, {fmt(lo_hi[1])}]" if lo_hi else ""
-        print(f"  {key:<22} {fmt(m[key])}{interval}")
-    print(f"  TP={m['count_tp']} FP={m['count_fp']} FN={m['count_fn']}")
-    print(f"  FTW polygons overlapping no reference polygon: {m['count_fp_unassigned']}")
-    print(f"  Median reference field: {fmt(m['median_area_ha'], 2)} ha")
-    print(f"\n  {'Size class (ha)':<16} {'n':>5} {'recall':>7}")
-    for name, s in m["per_size_class"].items():
-        print(f"  {name:<16} {s['n']:>5} {fmt(s['recall']):>7}")
-    (OUTPUT_DIR / f"metrics_{tag}.json").write_text(json.dumps(m, indent=2, default=str))
-
-    from agribound.visualize import show_comparison
-
-    web_map = show_comparison(
-        [ftw_in, reference],
-        labels=[f"Published FTW {args.year}", "Reference"],
-        basemap="Esri.WorldImagery",
-        output_html=str(OUTPUT_DIR / f"map_ftw_vs_reference_{tag}.html"),
-    )
+    path = OUTPUT_DIR / f"map_editions_{tag}.html"
+    web_map = show_comparison(list(layers.values()), labels=list(layers), output_html=str(path))
     show_in_notebook(web_map)
-    print(f"\nMap: {OUTPUT_DIR / f'map_ftw_vs_reference_{tag}.html'}")
+    print(f"\nToggle the layers in {path}")
 
 
 if __name__ == "__main__":
